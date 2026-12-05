@@ -1,0 +1,24 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.26"
+evm_version = "cancun"
+via_ir = true
+optimizer_runs = 800
+bytecode_hash = "none"
+ffi = true
+remappings = [
+  "@uniswap/v4-core/=lib/v4-core/",
+  "v4-core/=lib/v4-core/src/",
+  "v4-periphery/=lib/v4-periphery/",
+  "forge-std/=lib/forge-std/src/",
+  "solmate/=lib/v4-core/lib/solmate/",
+  "permit2/=lib/v4-periphery/lib/permit2/",
+  "@openzeppelin/=lib/v4-core/lib/openzeppelin-contracts/",
+]
+
+[rpc_endpoints]
+unichain_sepolia = "${RPC_UNICHAIN_SEPOLIA}"

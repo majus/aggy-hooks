@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | v0.2 (draft) |
+| Status | v0.3 (draft) |
 | Repository | `majus/aggy-hooks` |
 | Platform | Cloudflare: Workers, Durable Objects, D1, Email Service |
 
@@ -211,17 +211,18 @@ The probe sizes run in order, one transaction each. Each probe takes a fresh quo
 For each probe size:
 
 1. **Pre-check.** Run `quoteExactInputSingle` on V4Quoter through `eth_call`. If it reverts or returns 0, the probe gets status `quote_failed` and no transaction is sent.
-2. **Probe transaction.** The probe wallet calls `AggyProbe.probe(key, zeroForOne, amountIn, hookData)`, which, in one transaction:
-   1. calls V4Quoter `quoteExactInputSingle` with try/catch. If it reverts or returns 0, it emits `QuoteFailed` and stops;
-   2. calls `PoolManager.unlock` with try/catch, forwarding at most `PROBE_GAS_LIMIT` gas. Inside the callback it swaps exact input with the price limit at the extreme in the swap direction, and reads the caller's `BalanceDelta` that `swap()` returns, which includes hook deltas;
-   3. reverts the swap with `InputExceeded` if the input owed is greater than `amountIn`;
-   4. otherwise settles the input and takes the output from its own balance, and measures the gas used by the swap;
-   5. emits `Probed(quotedOut, realizedIn, realizedOut, swapGasUsed)`, or `SwapReverted(quotedOut, revertData, swapGasUsed)` if the unlock call reverted.
+2. **Probe transaction.** The probe wallet calls `AggyProbe.probe(key, zeroForOne, amountIn, hookData, swapGasLimit)`, with `swapGasLimit` = `PROBE_GAS_LIMIT`, which, in one transaction:
+   1. reverts the whole call with `InsufficientGas` if it cannot forward the full `swapGasLimit` to the swap (63/64 rule plus a 100k reserve), so a swap failure is never mistaken for hook out-of-gas;
+   2. calls V4Quoter `quoteExactInputSingle` with try/catch. If it reverts or returns 0, it emits `QuoteFailed` and stops. This quote runs outside the `swapGasLimit` cap;
+   3. calls `PoolManager.unlock` with try/catch, forwarding exactly `swapGasLimit` gas. Inside the callback it swaps exact input with the price limit at the extreme in the swap direction, and reads the caller's `BalanceDelta` that `swap()` returns, which includes hook deltas;
+   4. reverts the swap with `InputExceeded` if the input owed is greater than `amountIn`;
+   5. otherwise settles the input and takes the output from its own balance, and measures the gas used by the swap;
+   6. emits `Probed(quotedOut, realizedIn, realizedOut, swapGasUsed)`, or `SwapReverted(quotedOut, revertData, swapGasUsed)` if the unlock call reverted.
 3. **Result.** Wait for the receipt and decode the `AggyProbe` event:
    - `Probed`: status `settled`.
-   - `SwapReverted`: status `reverted`, with `revert_reason`:
+   - `SwapReverted`: status `reverted`, with `revert_reason`, checked in this order:
      - `input_exceeded` when the revert data is `InputExceeded`;
-     - `out_of_gas` when the swap used all forwarded gas;
+     - `out_of_gas` when `swap_gas_used` is at least 90% of `PROBE_GAS_LIMIT`. v4 wraps hook failures in a ~228-byte `WrappedError`, so empty revert data cannot signal out-of-gas. This is a heuristic: a revert after heavy gas use can be mislabelled;
      - otherwise the revert data as hex.
    - `QuoteFailed`: status `quote_failed`. This happens when the state changed between the pre-check and inclusion.
 4. **Deviation.** For a `settled` probe, compare output per unit of input, so that a hook that takes less input than specified is judged fairly:
@@ -236,6 +237,7 @@ If a request-level failure stops the run (RPC failure, wallet runs out of funds)
 
 - `POST /v1/probes` hands the request to the chain's `PROBE_RUNNER` Durable Object and waits for it.
 - The Durable Object runs one transaction at a time per chain. It owns the probe wallet's nonce, replaces stuck transactions with higher fees, and writes each probe's result to D1 as soon as it has it. It runs to completion even if the client disconnects.
+- The quote inside the probe transaction is not covered by `PROBE_GAS_LIMIT`, so the Durable Object sets the transaction gas limit to at least quote cost + `PROBE_GAS_LIMIT` + margin (for example `eth_estimateGas` of the quote, plus `PROBE_GAS_LIMIT`, plus margin). Too little gas makes `probe` revert with `InsufficientGas` rather than produce a false `out_of_gas`.
 - If the run finishes within `PROBE_SYNC_TIMEOUT_S`, the response is `200` with the result. Otherwise it is `202` with `{ "probe_request_id": "...", "status": "running" }`, and the client polls `GET /v1/probes/{id}`.
 - Idempotency: a request with an `Idempotency-Key` the same user sent within `IDEMPOTENCY_TTL_H`:
   - with the same body, returns the stored result (or `202` while running) without reserving credits again;
@@ -297,7 +299,8 @@ A verdict describes one swap: this caller (`AggyProbe`, sent from the probe wall
 - A hook can treat the probe contract or wallet differently from other callers, because both are public addresses.
 - A hook can behave fairly at small sizes and differently at large ones, or change behaviour over time.
 - An upgradeable hook can change its code after the probe. `code_hash` and `implementation` record what was probed.
-- `as_quoted` means the real swap matched V4Quoter. It says nothing about whether the pool's price is fair.
+- V4Quoter runs the hook too. A fee or rebate that applies the same way to every caller (fixed, or depending only on size or direction) is in the quote and gives `as_quoted`. Only behaviour that differs between the quoter and the probe (a sender-aware hook, or state that changes between quote and swap) shows up as deviation.
+- `as_quoted` means the real swap matched V4Quoter. It says nothing about whether the pool's price or the hook's fee is fair.
 
 The API documentation and OpenAPI description must state this scope.
 
@@ -314,7 +317,7 @@ Public. Lists enabled chains with their `slug`, numeric `chain_id`, whether they
 - `AggyProbe` is deployed once per chain. It holds the probe currencies, so the probe wallet gives no token approvals to anything.
 - Only the probe wallet can call `probe`. Only the probe wallet can withdraw tokens.
 - The probe wallet (`PROBE_WALLET_KEY`) holds only gas.
-- In one probe, the contract never pays more than `amountIn` of the input currency (§5.3, step 2.3). It also never forwards more than `PROBE_GAS_LIMIT` gas to the swap.
+- In one probe, the contract never pays more than `amountIn` of the input currency (§5.3, step 2.4). It forwards exactly `swapGasLimit` (`PROBE_GAS_LIMIT`) gas to the swap, or reverts with `InsufficientGas` (§5.3, step 2.1).
 
 ## 6. Path to mainnet
 
@@ -329,19 +332,21 @@ Probing on a mainnet stays disabled until all of these exist:
 
 ## 7. Test fixtures
 
-For scenario testing on a testnet, the repo includes hooks and a script that deploys test tokens, hooks and pools, adds liquidity, and funds `AggyProbe`. Each fixture has an expected verdict that the integration tests check:
+For scenario testing on a testnet, the repo includes hooks and a script that deploys test tokens, hooks and pools, adds liquidity, and funds `AggyProbe`. The fixtures are deployed to Unichain Sepolia and listed in `contracts/deployments/unichain-sepolia.json`. Each fixture has an expected verdict that the integration tests check:
 
 | Fixture hook | Expected result |
 |---|---|
 | No hook (`hooks` = zero address) | `400` `no_hook`; inspection shows `hook: null` |
 | Honest hook with `after_swap` only | `as_quoted`; `can_change_output: false` |
-| Fixed extra fee taken through `after_swap_return_delta` | `underpaid` by the fee |
-| Fee that depends on swap size or direction | `as_quoted` or `underpaid` depending on size and direction |
-| Hook that pays a rebate | `overpaid` |
-| Hook that charges more when the sender is not V4Quoter | `underpaid`, though a plain quote looks honest |
-| Hook that takes more input than specified | `reverted`, `revert_reason: input_exceeded` |
-| Reverting hook | `reverted` |
-| Gas-heavy hook | `reverted`, `revert_reason: out_of_gas`, or `settled` with high `swap_gas_used` |
+| Fixed extra fee taken through `after_swap_return_delta` | `as_quoted` (control: the fee is in the quote) |
+| Fee that depends on swap size or direction | `as_quoted` (also in the quote) |
+| Hook that charges a fee when the sender is not V4Quoter | `underpaid` by the fee (a 3% fee gave 299 bps live) |
+| Hook that pays a rebate when the sender is not V4Quoter | `overpaid` |
+| Hook that reverts unless the sender is V4Quoter | `reverted` (a hook that always reverts gives `quote_failed`) |
+| Gas-heavy hook, moderate burn | `settled` with high `swap_gas_used` |
+| Gas-heavy hook, burn above `PROBE_GAS_LIMIT` | `reverted`, `revert_reason: out_of_gas` |
+
+There is no live fixture for `input_exceeded`. On exact input no real v4 hook can make the swapper owe more than `amountIn` (`Hooks.beforeSwap` shrinks the pool swap by what the hook takes), so the guard is defensive and is verified against a mock PoolManager.
 
 ## 8. Data Model (D1)
 

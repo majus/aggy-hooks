@@ -1,0 +1,23 @@
+{
+  "chain_id": 1301,
+  "deployer": "0x0FF59559cc01B6c7523958F8473EB27094034ba1",
+  "probe_wallet": "0xFCbc42668b7fe84310783Cbf43FD47233B88cb10",
+  "aggy_probe": "0xDE0Edc7cA6191E53E9C7C360dF917c2A7B7DC01f",
+  "tokens": {
+    "token0": { "address": "0x201D8eDCC2771AB0B09966D23Ae973eEbB541eF0", "symbol": "tUSD" },
+    "token1": { "address": "0xC3e3820a727b746DBeD2B34Ac2Cac138a9Dc41d7", "symbol": "tETH" }
+  },
+  "fee": 3000,
+  "tick_spacing": 60,
+  "fixtures": {
+    "no-hook": "0x0000000000000000000000000000000000000000",
+    "honest": "0x166beb348c62f06b7211Df682DF4BcD545eE8040",
+    "fixed-fee": "0x95896608Ef55792508665904f916Ccf77c5cc044",
+    "size-dir-fee": "0x70C7D8a62b9005139c56829ba602be8799218044",
+    "sender-aware-fee": "0xf0eaaf198093fFa93792970C1e25724B24404044",
+    "sender-aware-rebate": "0x19972c1E44f39B7975Dab75e39e70d57779Dc044",
+    "reverting": "0xeF637C0f3e85491c5E48befB27Cb542c57eA8080",
+    "gas-heavy": "0x092C34599e68a8c6624e8f0EEB56cA5fD6500080",
+    "gas-oog": "0x09D35b0ce901e6F4a33712475Fc8Af175698C080"
+  }
+}
