@@ -14,11 +14,11 @@ Authentication uses an email one-time code, then `Authorization: Bearer <token>`
 4. `POST /v1/api-key` (JWT only) creates an API key, shown once. Creating a new one revokes the old one.
 
 - `GET /v1/chains` (free, public): enabled chains and the currencies the probe contract holds.
-- `POST /v1/pools/inspect` (free): reads the pool key, pool state and the hook's code, including its permission flags. Sends nothing on-chain.
-- `POST /v1/probes` (5 credits per request): runs one real probe swap at one `probe_size` (exact input, decimal string), with a fresh quote. Returns a flat result with `state`, `probe_status`, `quoted_out`, `realized_out`, `deviation_bps` and a `verdict`: `as_quoted`, `underpaid`, `overpaid` or `reverted`. Charged 5 credits if the swap was attempted, else 0 (`credits_charged`, header `X-Credits-Cost`). To probe several sizes, send several requests. Send an `Idempotency-Key` header to retry safely.
+- `POST /v1/pools/inspect` (free): takes `{chain, pool_id}` or `{chain, pool}` (the full key), not both. A `pool_id` the hook directory has not seen is `404 not_found`; send the full key once. Reads the pool key, pool state and the hook's code, including its permission flags. Sends nothing on-chain.
+- `POST /v1/probes` (5 credits per request): runs one real probe swap at one `probe_size`, on a pool named by `pool_id` or `pool` as for inspect, (exact input, decimal string), with a fresh quote. Returns a flat result with `state`, `probe_status`, `quoted_out`, `realized_out`, `deviation_bps` and a `verdict`: `as_quoted`, `underpaid`, `overpaid` or `reverted`. Charged 5 credits if the swap was attempted, else 0 (`credits_charged`, header `X-Credits-Cost`). To probe several sizes, send several requests. Send an `Idempotency-Key` header to retry safely.
 - `GET /v1/probes/{id}`: a stored probe request.
 - `GET /v1/pools/{chain}/{pool_id}/probes`: probe history for a pool.
-- `GET /v1/hooks?chain=` (free): hook directory, the hooks seen on initialized pools. `GET /v1/hooks/{chain}/{address}` (free): one hook with its pools' keys, ready to send to inspect or probes.
+- `GET /v1/hooks?chain=` (free): hook directory, the hooks seen on initialized pools, each with its newest pools (`pool_id` plus pool key). `GET /v1/hooks/{chain}/{address}` (free): one hook with all its pools. Send a `pool_id` or the key to inspect or probes.
 - `GET /v1/me`, `GET /v1/me/ledger`: balance and credit ledger (free).
 
 ## API reference

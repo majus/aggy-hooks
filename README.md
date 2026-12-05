@@ -139,7 +139,7 @@ curl -s $H/v1/probes        -H "authorization: Bearer $API_KEY" -H 'content-type
 | 402 | `insufficient_credits` | Balance is below the cost of the request. Nothing ran. |
 | 403 | `account_disabled` | The account is disabled |
 | 404 | `pool_not_found` | Pool is not initialized (`POST /v1/probes`) |
-| 404 | `not_found` | Unknown route, or a probe request that is not yours |
+| 404 | `not_found` | Unknown route, a probe request that is not yours, or a `pool_id` not in the hook directory |
 | 404 | `no_api_key` | `GET /v1/api-key` with no active key |
 | 409 | `idempotency_conflict` | `Idempotency-Key` reused with a different request |
 | 429 | `rate_limited` | A rate limit was hit |
@@ -238,7 +238,10 @@ Public. Lists enabled chains and the currencies the probe contract holds.
 
 Reads everything from the pool key, StateView and the hook's code. Sends nothing on-chain. Costs no credits.
 
-Request: `{ "chain": "unichain-sepolia", "pool": <pool key> }`. The **pool key** has all fields required:
+Request: `{ "chain": "unichain-sepolia", "pool_id": "0x..." }` or `{ "chain": "unichain-sepolia", "pool": <pool key> }`.
+Send exactly one (both is `400 invalid_request`). A `pool_id` is looked up in the [hook directory](#hook-directory-free) by chain;
+one the directory has not seen is `404 not_found`, because an id is a hash and cannot be turned back into a key. Send the full
+`pool` once and the pool is remembered. The **pool key** has all fields required:
 
 | Field | Meaning |
 |---|---|
@@ -285,7 +288,7 @@ Request:
 | Field | Required | Meaning |
 |---|---|---|
 | `chain` | yes | Chain slug |
-| `pool` | yes | Pool key (see above). `hooks` must not be the zero address. |
+| `pool_id` or `pool` | exactly one | `pool_id` of a pool in the hook directory (`404 not_found` if unknown), or the full pool key (see above). `hooks` must not be the zero address. |
 | `probe_size` | yes | Exact input in the input currency's smallest unit, as a decimal integer string, above 0 and at most its `max_probe_amount`. The former `probe_sizes` array is rejected with `400 invalid_request`. |
 | `zero_for_one` | no | Default `true`. The input currency is `currency0` when `true`, else `currency1`. It must be in the chain's `probe_tokens`. |
 | `hook_data` | no | `0x`-prefixed bytes, passed unchanged to both the quote and the swap. Default `0x`. |
@@ -389,7 +392,8 @@ so it is not an index of the chain. It grows as people use the API. Both routes 
 
 #### `GET /v1/hooks?chain=&limit=50&cursor=...`
 
-Hooks, newest first (`limit` up to 200). `chain` is optional.
+Hooks, newest first (`limit` up to 200). `chain` is optional. Each hook carries `pools`, its newest 10 as `pool_id` plus pool key
+(`pool_count` is the total; `GET /v1/hooks/{chain}/{address}` lists them all).
 
 ```json
 {
@@ -397,6 +401,7 @@ Hooks, newest first (`limit` up to 200). `chain` is optional.
     { "chain": "unichain-sepolia", "address": "0x...", "code_hash": "0x...", "implementation": null,
       "permissions": { "before_swap": true, "...": false }, "can_change_output": true, "can_affect_swap": true,
       "pool_count": 1, "probe_count": 3,
+      "pools": [ { "pool_id": "0x...", "hooks": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 3000, "tick_spacing": 60 } ],
       "last_probe": { "verdict": "underpaid", "deviation_bps": 299, "created_at": 1796464700 },
       "first_seen": 1796460000, "last_seen": 1796464700 }
   ],
@@ -415,7 +420,7 @@ The same fields, plus `pools` (newest first). Each pool has the pool key under t
   "dynamic_fee": false, "probe_count": 3, "last_probe": null, "first_seen": 1796460000, "last_seen": 1796464700 }
 ```
 
-Send `{ "chain": ..., "pool": { "hooks", "currency0", "currency1", "fee", "tick_spacing" } }` to `/v1/pools/inspect` or `/v1/probes`.
+Send `{ "chain": ..., "pool_id": ... }`, or `{ "chain": ..., "pool": { "hooks", "currency0", "currency1", "fee", "tick_spacing" } }`, to `/v1/pools/inspect` or `/v1/probes`.
 `404 not_found` if no pool with this hook has been seen on that chain.
 
 ### Credits

@@ -33,7 +33,7 @@ export function parseHex(value, field) {
 
 /** Validates the v4 pool key. currency0 must sort strictly below currency1, as v4 requires. */
 export function parsePoolKey(pool) {
-  if (!pool || typeof pool !== 'object') throw badRequest('pool is required');
+  if (!pool || typeof pool !== 'object') throw badRequest('pool or pool_id is required');
   const key = {
     hooks: parseAddress(pool.hooks, 'pool.hooks'),
     currency0: parseAddress(pool.currency0, 'pool.currency0'),

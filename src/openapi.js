@@ -72,8 +72,9 @@ export const openapi = {
     '/v1/pools/inspect': {
       post: {
         summary: 'Free: what the pool\'s hook is able to do, from its permission flags and code',
-        requestBody: { required: true, content: json({ type: 'object', required: ['chain', 'pool'], properties: { chain: { type: 'string' }, pool: ref('PoolKey') } }) },
-        responses: { 200: { description: 'Inspection', content: json(ref('Inspection')) }, 400: err('invalid_request | unsupported_chain'), 503: err('upstream_unavailable') },
+        description: 'Name the pool by `pool_id` (looked up in the hook directory) or by the full `pool` key; send exactly one. A pool_id the directory has not seen answers 404 not_found: send the full key once, which also adds the pool to the directory.',
+        requestBody: { required: true, content: json(ref('PoolRef')) },
+        responses: { 200: { description: 'Inspection', content: json(ref('Inspection')) }, 400: err('invalid_request | unsupported_chain'), 404: err('not_found (unknown pool_id)'), 503: err('upstream_unavailable') },
       },
     },
     '/v1/probes': {
@@ -86,7 +87,7 @@ export const openapi = {
           200: { description: 'Result (headers X-Credits-Cost, X-Credits-Remaining)', content: json(ref('ProbeResult')) },
           202: { description: 'Still running: ProbeResult with state running and null probe fields (header X-Credits-Cost = amount reserved)', content: json(ref('ProbeResult')) },
           400: err('invalid_request | unsupported_chain | no_hook | unsupported_input_currency | probe_too_large'),
-          402: err('insufficient_credits'), 404: err('pool_not_found'), 409: err('idempotency_conflict'),
+          402: err('insufficient_credits'), 404: err('pool_not_found (pool not initialized) | not_found (unknown pool_id)'), 409: err('idempotency_conflict'),
           503: err('probe_wallet_unfunded | upstream_unavailable'),
         },
       },
@@ -108,7 +109,7 @@ export const openapi = {
     },
     '/v1/hooks': {
       get: {
-        summary: 'Hook directory: hooks seen on initialized pools (by inspect or a probe), newest first. Free. Use it to find hook addresses; GET /v1/hooks/{chain}/{address} returns their pool keys.',
+        summary: 'Hook directory: hooks seen on initialized pools (by inspect or a probe), newest first. Free. Each hook lists its newest pools (pool_id plus pool key, at most 10; pool_count is the total), so a pool_id or key can be sent straight to /v1/pools/inspect and /v1/probes. GET /v1/hooks/{chain}/{address} pages through all of its pools.',
         parameters: [
           { name: 'chain', in: 'query', schema: { type: 'string' } },
           { name: 'limit', in: 'query', schema: { type: 'integer', default: 50, maximum: 200 } },
@@ -119,7 +120,7 @@ export const openapi = {
     },
     '/v1/hooks/{chain}/{address}': {
       get: {
-        summary: 'One hook with its known pools. Each pool carries hooks, currency0, currency1, fee and tick_spacing, so it can be sent as `pool` to /v1/pools/inspect and /v1/probes. Free.',
+        summary: 'One hook with its known pools. Each pool carries hooks, currency0, currency1, fee and tick_spacing, so it can be sent as `pool`, or just its `pool_id`, to /v1/pools/inspect and /v1/probes. Free.',
         parameters: [
           { name: 'chain', in: 'path', required: true, schema: { type: 'string' } },
           { name: 'address', in: 'path', required: true, schema: { type: 'string' } },
@@ -138,6 +139,16 @@ export const openapi = {
         type: 'object', required: ['hooks', 'currency0', 'currency1', 'fee', 'tick_spacing'],
         properties: { hooks: { type: 'string' }, currency0: { type: 'string' }, currency1: { type: 'string' }, fee: { type: 'integer' }, tick_spacing: { type: 'integer' } },
       },
+      PoolRef: {
+        type: 'object', required: ['chain'],
+        description: 'Name the pool with exactly one of pool_id and pool.',
+        properties: {
+          chain: { type: 'string' },
+          pool_id: { type: 'string', description: '32-byte hex pool id, from the hook directory. 404 not_found if the directory has not seen it.' },
+          pool: ref('PoolKey'),
+        },
+        oneOf: [{ required: ['pool_id'] }, { required: ['pool'] }],
+      },
       Inspection: {
         type: 'object',
         properties: {
@@ -154,13 +165,15 @@ export const openapi = {
           pool_count: { type: 'integer' }, probe_count: { type: 'integer' },
           last_probe: { type: ['object', 'null'], properties: { verdict: { type: ['string', 'null'] }, deviation_bps: { type: ['integer', 'null'] }, created_at: { type: 'integer' } } },
           first_seen: { type: 'integer' }, last_seen: { type: 'integer' },
-          pools: { type: 'array', description: 'Only on the single-hook route', items: { type: 'object' } },
+          pools: { type: 'array', description: 'Newest pools: pool_id plus pool key (hooks, currency0, currency1, fee, tick_spacing). On the list route at most 10 per hook, on the single-hook route up to `limit`; the single-hook route adds dynamic_fee, probe_count, last_probe, first_seen and last_seen', items: { type: 'object' } },
         },
       },
       ProbeRequest: {
-        type: 'object', required: ['chain', 'pool', 'probe_size'],
+        type: 'object', required: ['chain', 'probe_size'],
+        description: 'Name the pool with exactly one of pool_id (a pool in the hook directory) and pool (the full key).',
+        oneOf: [{ required: ['pool_id'] }, { required: ['pool'] }],
         properties: {
-          chain: { type: 'string' }, pool: ref('PoolKey'), zero_for_one: { type: 'boolean', default: true },
+          chain: { type: 'string' }, pool_id: { type: 'string' }, pool: ref('PoolKey'), zero_for_one: { type: 'boolean', default: true },
           probe_size: { type: 'string', pattern: '^[0-9]+$', description: 'Exact input in the input currency\'s smallest unit: a decimal integer string, above 0 and at most the currency\'s max_probe_amount. One size per request; the former probe_sizes array is rejected with 400 invalid_request.', example: '1000000000000000' },
           hook_data: { type: 'string', default: '0x' },
         },

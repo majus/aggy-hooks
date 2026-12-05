@@ -4,6 +4,7 @@ import { getAddress } from 'viem';
 import { api, signUp } from './helpers.js';
 import { sha256Hex, nowSec } from '../src/lib/crypto.js';
 import { parsePoolKey } from '../src/lib/validate.js';
+import { resolvePoolKey } from '../src/routes/pools.js';
 import { hookPermissions, swapEffects, computePoolId } from '../src/inspect.js';
 
 const T0 = '0x201d8edcc2771ab0b09966d23ae973eebb541ef0';
@@ -90,6 +91,23 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     const s = await signUp();
     const r = await post('/v1/probes', s.access_token, body(), { 'Idempotency-Key': 'x'.repeat(129) });
     expect(r.json.error.code).toBe('invalid_request');
+  });
+
+  it('names the pool by pool_id or pool, never both, and 404s an unknown pool_id', async () => {
+    const s = await signUp();
+    const pid = '0x' + 'ab'.repeat(32);
+    for (const path of ['/v1/pools/inspect', '/v1/probes']) {
+      const extra = path === '/v1/probes' ? { probe_size: '1000' } : {};
+      const send = (b) => post(path, s.access_token, { chain: 'unichain-sepolia', ...extra, ...b });
+      const both = await send({ pool: pool(), pool_id: pid });
+      expect([both.status, both.json.error.code]).toEqual([400, 'invalid_request']);
+      const none = await send({});
+      expect([none.status, none.json.error.code, none.json.error.message]).toEqual([400, 'invalid_request', 'pool or pool_id is required']);
+      for (const bad of ['0x1234', 5, 'zz'.repeat(32)]) expect((await send({ pool_id: bad })).json.error.code).toBe('invalid_request');
+      const unknown = await send({ pool_id: pid });
+      expect([unknown.status, unknown.json.error.code]).toEqual([404, 'not_found']);
+    }
+    expect((await (await api('/v1/me', { token: s.access_token })).json()).credits).toBe(20);
   });
 
   it('inspect validates its input too', async () => {
@@ -258,5 +276,27 @@ describe('hook directory', () => {
     expect((await api('/v1/hooks/unichain-sepolia/0x123', { token: s.access_token })).status).toBe(400);
     const r = await api('/v1/hooks/unichain-sepolia/0x0000000000000000000000000000000000000001', { token: s.access_token });
     expect(r.status).toBe(404);
+  });
+
+  it('lists each hook\'s pools with their keys, and a pool_id resolves back to its key', async () => {
+    const s = await signUp();
+    const p1 = newPid();
+    await seed(3000, p1);
+    const list = await (await api('/v1/hooks?chain=unichain-sepolia', { token: s.access_token })).json();
+    const h = list.hooks.find((x) => x.address === HOOK2);
+    expect(h.pools).toEqual([{ pool_id: p1, hooks: HOOK2, currency0: T0, currency1: T1, fee: 3000, tick_spacing: 60 }]);
+    const chain = { slug: 'unichain-sepolia' };
+    expect(await resolvePoolKey(env, chain, { pool_id: p1.toUpperCase().replace('0X', '0x') })).toEqual({ hooks: HOOK2, currency0: T0, currency1: T1, fee: 3000, tickSpacing: 60 });
+    expect(await resolvePoolKey(env, chain, { pool: pool() })).toEqual(parsePoolKey(pool()));
+    // The registry is per chain.
+    await expect(resolvePoolKey(env, { slug: 'other' }, { pool_id: p1 })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('caps pools per hook on the list at 10 but reports the full pool_count', async () => {
+    const s = await signUp();
+    for (let i = 0; i < 12; i++) await seed(3000 + i, '0x' + 'ee'.repeat(15) + n.toString(16).padStart(4, '0') + i.toString(16).padStart(4, '0'));
+    const list = await (await api('/v1/hooks?chain=unichain-sepolia', { token: s.access_token })).json();
+    const h = list.hooks.find((x) => x.address === HOOK2);
+    expect([h.pool_count, h.pools.length]).toEqual([12, 10]);
   });
 });
