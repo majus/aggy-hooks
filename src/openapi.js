@@ -18,7 +18,7 @@ export const openapi = {
   openapi: '3.1.0',
   info: {
     title: 'Aggy Hooks API',
-    version: '0.4.0',
+    version: '0.5.0',
     description:
       'Checks how a Uniswap v4 pool with a hook settles swaps. A tiny real swap is sent through the pool, in the same transaction ' +
       'as a V4Quoter quote, and the quoted output is compared with the realized output.\n\n' + SCOPE_NOTE,
@@ -106,6 +106,28 @@ export const openapi = {
         responses: { 200: { description: 'probes and next_cursor' } },
       },
     },
+    '/v1/hooks': {
+      get: {
+        summary: 'Hook directory: hooks seen on initialized pools (by inspect or a probe), newest first. Free. Use it to find hook addresses; GET /v1/hooks/{chain}/{address} returns their pool keys.',
+        parameters: [
+          { name: 'chain', in: 'query', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 50, maximum: 200 } },
+          { name: 'cursor', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: { 200: { description: 'hooks (Hook) and next_cursor', content: json({ type: 'object', properties: { hooks: { type: 'array', items: ref('Hook') }, next_cursor: { type: ['string', 'null'] } } }) }, 400: err('unsupported_chain') },
+      },
+    },
+    '/v1/hooks/{chain}/{address}': {
+      get: {
+        summary: 'One hook with its known pools. Each pool carries hooks, currency0, currency1, fee and tick_spacing, so it can be sent as `pool` to /v1/pools/inspect and /v1/probes. Free.',
+        parameters: [
+          { name: 'chain', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'address', in: 'path', required: true, schema: { type: 'string' } },
+          { name: 'limit', in: 'query', description: 'Most pools to return, newest first', schema: { type: 'integer', default: 50, maximum: 200 } },
+        ],
+        responses: { 200: { description: 'Hook plus pools', content: json(ref('Hook')) }, 400: err('invalid_request | unsupported_chain'), 404: err('not_found') },
+      },
+    },
   },
   components: {
     securitySchemes: { bearer: { type: 'http', scheme: 'bearer', description: 'Access JWT or API key (ak_live_...)' } },
@@ -121,6 +143,18 @@ export const openapi = {
         properties: {
           chain: { type: 'string' }, pool_id: { type: 'string' }, initialized: { type: 'boolean' }, dynamic_fee: { type: 'boolean' },
           hook: { type: ['object', 'null'], description: 'null when hooks is the zero address' },
+        },
+      },
+      Hook: {
+        type: 'object',
+        description: 'A hook seen on at least one initialized pool. The directory only knows pools that inspect or a probe has touched; it is not an index of the chain.',
+        properties: {
+          chain: { type: 'string' }, address: { type: 'string' }, code_hash: { type: ['string', 'null'] }, implementation: { type: ['string', 'null'] },
+          permissions: { type: 'object' }, can_change_output: { type: 'boolean' }, can_affect_swap: { type: 'boolean' },
+          pool_count: { type: 'integer' }, probe_count: { type: 'integer' },
+          last_probe: { type: ['object', 'null'], properties: { verdict: { type: ['string', 'null'] }, deviation_bps: { type: ['integer', 'null'] }, created_at: { type: 'integer' } } },
+          first_seen: { type: 'integer' }, last_seen: { type: 'integer' },
+          pools: { type: 'array', description: 'Only on the single-hook route', items: { type: 'object' } },
         },
       },
       ProbeRequest: {

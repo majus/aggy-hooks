@@ -5,6 +5,7 @@ import auth from './routes/auth.js';
 import { me, apiKey } from './routes/account.js';
 import { chainsRoute, pools } from './routes/pools.js';
 import { probes, poolHistory } from './routes/probes.js';
+import { hooks } from './routes/hooks.js';
 import { openapi } from './openapi.js';
 
 export { ProbeRunner } from './probes/runner.js';
@@ -19,6 +20,7 @@ app.route('/v1/chains', chainsRoute);
 app.route('/v1/pools', pools);
 app.route('/v1/pools', poolHistory);
 app.route('/v1/probes', probes);
+app.route('/v1/hooks', hooks);
 app.get('/openapi.json', (c) => c.json(openapi));
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Not found' } }, 404));
