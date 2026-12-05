@@ -9,6 +9,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
+  // Landing page, icons and OG image; matching paths are served before the Worker runs.
+  "assets": { "directory": "./public" },
+
   "d1_databases": [
     { "binding": "DB", "database_name": "aggy-hooks", "database_id": "28bde7b7-0697-46b1-981c-d5496829654f", "migrations_dir": "migrations" }
   ],

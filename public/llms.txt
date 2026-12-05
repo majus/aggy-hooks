@@ -1,0 +1,30 @@
+# Aggy Hooks
+
+> JSON API for AI agents that checks how a Uniswap v4 pool with a hook really settles swaps. It sends a tiny real swap through the pool from its own funds, in the same transaction as a V4Quoter quote and against the same pool state, and reports how far the quoted output is from the realized output.
+
+Base URL: `https://hooks.aggy.site`. All requests and responses are JSON over HTTPS. Chains: Unichain Sepolia (testnet, test tokens only). There is no web UI.
+
+A verdict describes one swap: this caller, this size, this direction, this `hook_data`, at this block, against this hook code. It is not a guarantee about other swaps. A hook can treat the probe wallet differently from other callers, behave differently at other sizes, or change its code later; `code_hash` and `implementation` record what was probed. `as_quoted` means the real swap matched V4Quoter, not that the pool price or the hook fee is fair.
+
+Authentication uses an email one-time code, then `Authorization: Bearer <token>` with either the session access token (a JWT, valid 15 minutes) or an API key (`ak_live_...`, create it with a JWT):
+
+1. `POST /v1/auth/otp` with `{"email": "..."}` sends a 6-digit code.
+2. `POST /v1/auth/verify` with `{"email": "...", "code": "123456"}` returns `access_token` and `refresh_token`. The first verification creates the account with 20 free credits.
+3. `POST /v1/auth/refresh` with `{"refresh_token": "..."}` returns a new session; refresh tokens are single use.
+4. `POST /v1/api-key` (JWT only) creates an API key, shown once. Creating a new one revokes the old one.
+
+- `GET /v1/chains` (free, public): enabled chains and the currencies the probe contract holds.
+- `POST /v1/pools/inspect` (free): reads the pool key, pool state and the hook's code, including its permission flags. Sends nothing on-chain.
+- `POST /v1/probes` (5 credits per probe size): runs one real probe swap per size (1 to 5), each with a fresh quote. Returns per probe `quoted_out`, `realized_out`, `deviation_bps` and a `verdict`: `as_quoted`, `underpaid`, `overpaid` or `reverted`. Credits are reserved first and the unused part is refunded. Send an `Idempotency-Key` header to retry safely.
+- `GET /v1/probes/{id}`: a stored probe request.
+- `GET /v1/pools/{chain}/{pool_id}/probes`: probe history for a pool.
+- `GET /v1/me`, `GET /v1/me/ledger`: balance and credit ledger (free).
+
+## API reference
+
+- [OpenAPI description](https://hooks.aggy.site/openapi.json): every route, parameter, response field and error code, machine-readable
+- [README](https://github.com/majus/aggy-hooks#readme): full API reference with examples
+
+## Optional
+
+- [Landing page](https://hooks.aggy.site/): human-oriented overview with a curl quick start

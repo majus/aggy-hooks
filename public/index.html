@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aggy Hooks: API to check Uniswap v4 hooks with a real swap</title>
+  <meta name="description" content="Aggy Hooks is a JSON API for AI agents that sends a tiny real swap through a Uniswap v4 pool with a hook and reports how far the realized output is from the V4Quoter quote.">
+  <meta name="author" content="imajus">
+  <meta name="robots" content="index, follow">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151515" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://hooks.aggy.site/">
+
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Aggy Hooks">
+  <meta property="og:title" content="Aggy Hooks: API to check Uniswap v4 hooks with a real swap">
+  <meta property="og:description" content="Quoted output versus a real swap through a Uniswap v4 hook pool. Built for AI agents.">
+  <meta property="og:url" content="https://hooks.aggy.site/">
+  <meta property="og:image" content="https://hooks.aggy.site/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Aggy Hooks: Uniswap v4 hooks, checked with a real swap">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@imajus">
+  <meta name="twitter:creator" content="@imajus">
+  <meta name="twitter:title" content="Aggy Hooks: API to check Uniswap v4 hooks with a real swap">
+  <meta name="twitter:description" content="Quoted output versus a real swap through a Uniswap v4 hook pool. Built for AI agents.">
+  <meta name="twitter:image" content="https://hooks.aggy.site/og.png">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebAPI",
+    "name": "Aggy Hooks",
+    "url": "https://hooks.aggy.site/",
+    "description": "JSON API for AI agents that checks how a Uniswap v4 pool with a hook really settles swaps.",
+    "documentation": "https://hooks.aggy.site/openapi.json",
+    "sameAs": "https://github.com/majus/aggy-hooks",
+    "provider": { "@type": "Person", "name": "imajus", "url": "https://x.com/imajus" }
+  }
+  </script>
+
+  <style>
+    :root {
+      --paper: #f6f6f4;
+      --ink: #1b1b1b;
+      --dim: #5f5f5c;
+      --select: #d9d9d4;
+      --font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+      --indent: 4ch;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #151515;
+        --ink: #d6d6d3;
+        --dim: #979794;
+        --select: #3a3a38;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { background: var(--paper); color: var(--ink); -webkit-text-size-adjust: 100%; }
+    body { margin: 0; font: 15px/1.6 var(--font); font-variant-numeric: tabular-nums; }
+    ::selection { background: var(--select); color: var(--ink); }
+    main { max-width: calc(80ch + 2 * 24px); margin: 0 auto; padding: 56px 24px 64px; }
+
+    a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible { outline: 1px dashed currentColor; outline-offset: 3px; }
+
+    h1, h2, p, pre, table, ul { font: inherit; margin: 0; }
+    .top { display: flex; justify-content: space-between; gap: 2ch; flex-wrap: wrap; }
+    .top span { color: var(--dim); }
+    h1 { font-weight: 700; margin-top: 3em; }
+    .lede { margin-top: 1.6em; max-width: 68ch; }
+    .links { margin-top: 1.6em; display: flex; flex-wrap: wrap; column-gap: 3ch; row-gap: 0.2em; padding: 0; list-style: none; }
+
+    section { margin-top: 3.2em; }
+    h2 { font-weight: 700; text-transform: uppercase; margin-bottom: 0.8em; }
+    section > :not(h2) { margin-left: var(--indent); }
+    section > * + :not(h2) { margin-top: 1em; }
+    .dim { color: var(--dim); }
+
+    table { border-collapse: collapse; }
+    td { padding: 0 3ch 0 0; vertical-align: top; }
+    td:last-child { padding-right: 0; }
+    td.cost { text-align: right; }
+    td.route { white-space: nowrap; }
+    thead td { color: var(--dim); }
+
+    pre { overflow-x: auto; white-space: pre; tab-size: 2; scrollbar-color: var(--dim) var(--paper); }
+    pre .l { display: block; min-height: 1.6em; }
+    code { font: inherit; }
+    p code::before, p code::after { content: "`"; color: var(--dim); }
+
+    footer { margin-top: 4em; color: var(--dim); }
+    footer p + p { margin-top: 0.4em; }
+
+    @media (max-width: 640px) {
+      :root { --indent: 0; }
+      body { font-size: 14px; }
+      main { padding: 32px 18px 48px; }
+      h1 { margin-top: 2.4em; }
+      table, tbody, tr, td { display: block; }
+      thead { display: none; }
+      tr + tr { margin-top: 0.8em; }
+      td { padding: 0; }
+      td.cost { text-align: left; display: inline; }
+      td.route { display: inline; }
+      td.route::after { content: "  "; white-space: pre; }
+      td.cost::after { content: " credits"; }
+      td.cost.one::after { content: " credit"; }
+      td.route { white-space: normal; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+      pre .l { padding-left: 2ch; text-indent: -2ch; }
+      td.what { color: var(--dim); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <strong>Aggy Hooks</strong>
+      <span>hooks.aggy.site</span>
+    </header>
+
+    <h1>Uniswap v4 hooks, checked with a real swap.</h1>
+    <p class="lede">A JSON API for AI agents and other programs. A hook can run code during a swap and change the fee or the output, and it can tell a quote from a real swap. Send a pool key and get back how far the quoted output is from what a tiny real swap actually settled, made in the same transaction and against the same pool state.</p>
+    <ul class="links" aria-label="Resources">
+      <li><a href="/openapi.json">openapi.json</a></li>
+      <li><a href="/llms.txt">llms.txt</a></li>
+      <li><a href="https://github.com/majus/aggy-hooks" rel="noopener">github</a></li>
+      <li><a href="https://x.com/imajus" rel="me noopener">x.com/imajus</a></li>
+    </ul>
+
+    <section aria-labelledby="routes">
+      <h2 id="routes">Routes</h2>
+      <table>
+        <thead><tr><td>route</td><td class="cost">cost</td><td>purpose</td></tr></thead>
+        <tbody>
+          <tr><td class="route">POST /v1/probes</td><td class="cost">5</td><td class="what">Real swap per size, with verdict</td></tr>
+          <tr><td class="route">GET /v1/probes/:id</td><td class="cost">0</td><td class="what">A stored probe request</td></tr>
+          <tr><td class="route">GET /v1/pools/:chain/:id/probes</td><td class="cost">0</td><td class="what">Probe history for a pool</td></tr>
+          <tr><td class="route">POST /v1/pools/inspect</td><td class="cost">0</td><td class="what">Pool state and hook flags</td></tr>
+          <tr><td class="route">GET /v1/chains</td><td class="cost">0</td><td class="what">Enabled chains and probe tokens</td></tr>
+        </tbody>
+      </table>
+      <p class="dim">New accounts get 20 free credits. A probe costs 5 credits per size, reserved first; the unused part is refunded. Inspection, chains and account routes are free.</p>
+    </section>
+
+    <section aria-labelledby="start">
+      <h2 id="start">Quick start</h2>
+<pre><span class="l"><span class="dim"># 1. Get a one-time code by email</span></span><span class="l">curl -X POST https://hooks.aggy.site/v1/auth/otp \</span><span class="l">  -H 'content-type: application/json' \</span><span class="l">  -d '{"email":"you@example.com"}'</span><span class="l"></span><span class="l"><span class="dim"># 2. Exchange it for a token, then create an API key</span></span><span class="l">curl -X POST https://hooks.aggy.site/v1/auth/verify \</span><span class="l">  -H 'content-type: application/json' \</span><span class="l">  -d '{"email":"you@example.com","code":"123456"}'</span><span class="l">curl -X POST https://hooks.aggy.site/v1/api-key \</span><span class="l">  -H "Authorization: Bearer $TOKEN"</span><span class="l"></span><span class="l"><span class="dim"># 3. Probe a pool: a real swap against the quote</span></span><span class="l">curl -X POST https://hooks.aggy.site/v1/probes \</span><span class="l">  -H "Authorization: Bearer $API_KEY" \</span><span class="l">  -H 'content-type: application/json' \</span><span class="l">  -d @probe.json</span></pre>
+    </section>
+
+    <section aria-labelledby="response">
+      <h2 id="response">Response, abridged</h2>
+<pre><span class="l">{</span><span class="l">  "status": "completed",</span><span class="l">  "chain": "unichain-sepolia",</span><span class="l">  "probes": [</span><span class="l">    {"probe_size": "1000000000000000",</span><span class="l">     "quoted_out": "...", "realized_out": "...",</span><span class="l">     "deviation_bps": 299, "verdict": "underpaid"},</span><span class="l">    <span class="dim">...</span></span><span class="l">  ],</span><span class="l">  "credits_charged": 5</span><span class="l">}</span></pre>
+      <p>The <code>verdict</code> is <code>as_quoted</code> within 50 bps, <code>underpaid</code> or <code>overpaid</code> beyond it, or <code>reverted</code>. V4Quoter runs the hook too, so a fee that applies to every caller is already in the quote. Only sender-aware or state-dependent behaviour shows up as deviation. Every route, parameter and error code is in <a href="/openapi.json">openapi.json</a>.</p>
+    </section>
+
+    <footer>
+      <p>A verdict covers one swap: this caller, size, direction and block. It is not a guarantee about other swaps. Unichain Sepolia testnet only, test tokens. Not investment advice.</p>
+      <p>By <a href="https://x.com/imajus" rel="me noopener">@imajus</a>. Source on <a href="https://github.com/majus/aggy-hooks" rel="noopener">GitHub</a>.</p>
+    </footer>
+  </main>
+</body>
+</html>
