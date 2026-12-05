@@ -1,11 +1,373 @@
 # Aggy Hooks
 
-An agentic API that checks how a Uniswap v4 pool with a hook really settles swaps. A hook can tell a
-quote from a real swap, so Aggy Hooks sends a tiny real swap through the pool from its own funds, in the
-same transaction as a V4Quoter quote, and compares the two. Spec: [docs/Requirements.md](docs/Requirements.md).
-No web UI; the API is described at `GET /openapi.json`.
+An agentic API that checks how a Uniswap v4 pool with a hook really settles swaps.
 
-## Layout
+A hook can run code during a swap and change the fee or the output. V4Quoter runs the hook too, but a hook can
+tell a quote from a real swap (by the sender, gas price or other context) and behave differently. Aggy Hooks
+therefore sends a tiny real swap through the pool from its own funds, in the **same transaction** as a V4Quoter
+quote and against the **same pool state**, and reports how far the quoted output is from the realized output.
+
+For AI agents and programs; there is no web UI. Spec: [docs/Requirements.md](docs/Requirements.md).
+Machine-readable description: `GET /openapi.json`.
+
+- Base URL: `https://hooks.aggy.site`
+- Chains: Unichain Sepolia (testnet, test tokens only). See [`GET /v1/chains`](#get-v1chains).
+
+## What a verdict covers
+
+A verdict describes **one swap**: this caller (`AggyProbe`, sent from the probe wallet), this size, this
+direction, this `hook_data`, at this block, against this hook code. It is not a guarantee about other swaps.
+
+- A hook can treat the probe contract or wallet differently from other callers; both are public addresses.
+- A hook can behave fairly at small sizes and differently at large ones, or change behaviour over time.
+- An upgradeable hook can change its code after the probe. `code_hash` and `implementation` record what was probed.
+- V4Quoter runs the hook too. A fee or rebate that applies identically to every caller (fixed, or depending only
+  on size or direction) is **in the quote**, so it gives `as_quoted`. Only behaviour that differs between the
+  quoter and the probe, or state that changes between quote and swap, shows up as deviation.
+- `as_quoted` means the real swap matched V4Quoter. It says nothing about whether the pool's price or the hook's
+  fee is fair.
+
+## Quick start
+
+```sh
+H=https://hooks.aggy.site
+
+# 1. Ask for a sign-in code (sent by email), then exchange it. The account is created on first success.
+curl -s $H/v1/auth/otp -H 'content-type: application/json' -d '{"email":"you@example.com"}'
+curl -s $H/v1/auth/verify -H 'content-type: application/json' -d '{"email":"you@example.com","code":"123456"}'
+#   -> {"access_token":"...","refresh_token":"...","token_type":"Bearer","expires_in":900}
+
+# 2. Create an API key (shown once). Key management needs the access token.
+curl -s -X POST $H/v1/api-key -H "authorization: Bearer $ACCESS_TOKEN"
+#   -> {"api_key":"ak_live_...","prefix":"ak_live_XXXXXXXX","created_at":...}
+
+# 3. Inspect a pool for free, then probe it.
+curl -s $H/v1/pools/inspect -H "authorization: Bearer $API_KEY" -H 'content-type: application/json' -d @pool.json
+curl -s $H/v1/probes        -H "authorization: Bearer $API_KEY" -H 'content-type: application/json' -d @probe.json
+```
+
+`probe.json`:
+
+```json
+{
+  "chain": "unichain-sepolia",
+  "pool": {
+    "hooks": "0xf0eaaf198093fFa93792970C1e25724B24404044",
+    "currency0": "0x201D8eDCC2771AB0B09966D23Ae973eEbB541eF0",
+    "currency1": "0xC3e3820a727b746DBeD2B34Ac2Cac138a9Dc41d7",
+    "fee": 3000,
+    "tick_spacing": 60
+  },
+  "zero_for_one": true,
+  "probe_sizes": ["1000000000000000"]
+}
+```
+
+## API reference
+
+### Conventions
+
+- JSON in, JSON out. Send `content-type: application/json` on `POST`.
+- Authenticated routes take `Authorization: Bearer <token>`: an **access JWT** (15 minutes) or an **API key**
+  (`ak_live_...`). Key management (`/v1/api-key`) and logout accept a JWT only.
+- Amounts (`probe_size`, `quoted_out`, `realized_in`, `realized_out`) are **decimal strings** in the currency's
+  smallest unit. Addresses are 20-byte hex, lower-case or correctly checksummed. Timestamps are unix seconds.
+- Every response has an `X-Request-Id` header. Errors always look like this:
+
+```json
+{ "error": { "code": "insufficient_credits", "message": "Not enough credits for this request" } }
+```
+
+- Rate limits return `429` `rate_limited` with a `Retry-After` header (seconds).
+
+### Errors
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `invalid_request` | Malformed body, field or header |
+| 400 | `unsupported_chain` | Chain unknown or not enabled (slugs match case-insensitively) |
+| 400 | `no_hook` | Pool's `hooks` is the zero address; there is nothing to probe |
+| 400 | `unsupported_input_currency` | The probe contract does not hold the input currency |
+| 400 | `probe_too_large` | A probe size is above the currency's `max_probe_amount` |
+| 401 | `unauthorized` | Missing, malformed, expired or revoked credentials |
+| 401 | `invalid_code` | Sign-in code wrong, expired, already used, or out of attempts |
+| 402 | `insufficient_credits` | Balance is below the cost of the request. Nothing ran. |
+| 403 | `account_disabled` | The account is disabled |
+| 404 | `pool_not_found` | Pool is not initialized (`POST /v1/probes`) |
+| 404 | `not_found` | Unknown route, or a probe request that is not yours |
+| 404 | `no_api_key` | `GET /v1/api-key` with no active key |
+| 409 | `idempotency_conflict` | `Idempotency-Key` reused with a different request |
+| 429 | `rate_limited` | A rate limit was hit |
+| 503 | `probe_wallet_unfunded` | The probe contract lacks the input currency, or the probe wallet lacks gas |
+| 503 | `upstream_unavailable` | Chain RPC failed |
+| 500 | `internal_error` | Unexpected failure |
+
+### Rate limits
+
+| Scope | Limit |
+|---|---|
+| `POST /v1/auth/otp` | 5 per 60 s per IP; per email 1 per 60 s and 10 per rolling hour |
+| `POST /v1/auth/verify` | 10 per 60 s per IP; 5 attempts per code |
+| `/v1/pools/*` and `/v1/probes*` | 60 per 60 s per user |
+
+### Authentication
+
+#### `POST /v1/auth/otp`
+
+Sends a 6-digit code to the email. The response is identical whether or not the account exists. Codes last 10
+minutes, are single use, and a new code invalidates the earlier one.
+
+```json
+{ "email": "you@example.com" }
+```
+
+→ `200` `{ "ok": true, "message": "If the address is valid, a code has been sent." }`
+
+#### `POST /v1/auth/verify`
+
+```json
+{ "email": "you@example.com", "code": "123456" }
+```
+
+→ `200` `{ "access_token", "refresh_token", "token_type": "Bearer", "expires_in": 900 }`.
+The first success creates the account and grants the free credits (20 by default).
+
+#### `POST /v1/auth/refresh`
+
+`{ "refresh_token": "..." }` → `200`, a new session in the same shape. The refresh token (30 days) is rotated:
+**using an old one again revokes the whole session family**.
+
+#### `POST /v1/auth/logout` (JWT)
+
+`{ "refresh_token": "..." }` → `200` `{ "ok": true }`. Revokes that token's family.
+
+#### `POST /v1/auth/logout-all` (JWT)
+
+→ `200` `{ "ok": true }`. Revokes every refresh token and invalidates every access JWT already issued.
+
+### Account
+
+#### `GET /v1/me`
+
+→ `{ "id", "email", "credits", "status": "active", "created_at" }`
+
+#### `GET /v1/me/ledger?limit=50&cursor=...`
+
+Newest first, `limit` up to 200.
+
+```json
+{
+  "entries": [
+    { "id": 7, "kind": "charge", "credits": -5, "balance_after": 15, "probe_request_id": "pr_...", "detail": "reserve for 1 probe(s)", "created_at": 1796464700 }
+  ],
+  "next_cursor": null
+}
+```
+
+`kind` is `grant`, `charge`, `refund` or `adjustment`. Pass `next_cursor` back as `cursor` for the next page.
+
+#### API key (JWT only)
+
+One active key per user, stored only as a hash.
+
+| Request | Result |
+|---|---|
+| `POST /v1/api-key` | `201` `{ "api_key": "ak_live_...", "prefix", "created_at" }`. Shown once. Replaces any earlier key. |
+| `GET /v1/api-key` | `{ "prefix", "created_at", "last_used_at" }`, or `404` `no_api_key` |
+| `DELETE /v1/api-key` | `{ "ok": true }`; the key stops working |
+
+### Chains
+
+#### `GET /v1/chains`
+
+Public. Lists enabled chains and the currencies the probe contract holds.
+
+```json
+{ "chains": [ { "slug": "unichain-sepolia", "chain_id": 1301, "testnet": true,
+    "probe_tokens": [ { "address": "0x201D...", "symbol": "tUSD", "max_probe_amount": "1000000000000000000" } ] } ] }
+```
+
+### Pool inspection (free)
+
+#### `POST /v1/pools/inspect`
+
+Reads everything from the pool key, StateView and the hook's code. Sends nothing on-chain. Costs no credits.
+
+Request: `{ "chain": "unichain-sepolia", "pool": <pool key> }`. The **pool key** has all fields required:
+
+| Field | Meaning |
+|---|---|
+| `hooks` | Hook address (the lowest 14 address bits are its permission flags) |
+| `currency0`, `currency1` | Token addresses; `currency0` must be strictly lower than `currency1`. Zero address is the native currency. |
+| `fee` | Integer 0 to 16777215 (`8388608` = dynamic fee) |
+| `tick_spacing` | Integer 1 to 32767 |
+
+Response `200`:
+
+```json
+{
+  "chain": "unichain-sepolia",
+  "pool_id": "0x...",
+  "initialized": true,
+  "dynamic_fee": false,
+  "hook": {
+    "address": "0x...",
+    "code_hash": "0x...",
+    "implementation": null,
+    "permissions": { "before_swap": true, "after_swap": true, "before_swap_return_delta": false, "after_swap_return_delta": true, "...": false },
+    "can_change_output": true,
+    "can_affect_swap": true
+  }
+}
+```
+
+- `permissions` has all 14 v4 flags.
+- `can_change_output` is `true` if the pool has a dynamic fee, or the hook has `before_swap`,
+  `before_swap_return_delta` or `after_swap_return_delta`. When `false`, the swap settles at the pool's own price and fee.
+- `can_affect_swap` is `true` if `can_change_output` is `true` or the hook has `after_swap` (it can then revert the swap or use more gas).
+- `code_hash` is the hook's code hash. For an EIP-1967 proxy, `implementation` is the address in its implementation slot.
+- `hooks` = zero address gives `hook: null`. An uninitialized pool gives `200` with `initialized: false`.
+
+### Probes
+
+#### `POST /v1/probes`
+
+Runs one probe per size, in order, one transaction each. Each probe takes a fresh quote, so the price movement
+caused by earlier probes in the request is part of its quote and does not count as deviation.
+
+Request:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `chain` | yes | Chain slug |
+| `pool` | yes | Pool key (see above). `hooks` must not be the zero address. |
+| `probe_sizes` | yes | 1 to 5 exact-input amounts as decimal strings, each above 0 and at most the input currency's `max_probe_amount` |
+| `zero_for_one` | no | Default `true`. The input currency is `currency0` when `true`, else `currency1`. It must be in the chain's `probe_tokens`. |
+| `hook_data` | no | `0x`-prefixed bytes, passed unchanged to both the quote and the swap. Default `0x`. |
+
+Header `Idempotency-Key` (1 to 128 printable ASCII characters) makes retries safe: within 24 hours, the same key
+with the same body returns the stored result (or `202` while it runs) without charging again; with a different
+body it returns `409`.
+
+Nothing is charged for a request rejected by validation or pre-checks. Credits are **reserved before any
+on-chain work** and settled afterwards (see [Credits](#credits)).
+
+Response `200` (also the body of `GET /v1/probes/{id}` when complete):
+
+```json
+{
+  "probe_request_id": "pr_...",
+  "status": "completed",
+  "chain": "unichain-sepolia",
+  "pool": { "pool_id": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 3000, "tick_spacing": 60, "hooks": "0x..." },
+  "hook": { "code_hash": "0x...", "implementation": null, "can_change_output": true, "can_affect_swap": true },
+  "zero_for_one": true,
+  "probes": [
+    {
+      "probe_size": "1000000000000000",
+      "status": "settled",
+      "probe_tx_hash": "0x...",
+      "block": 69612257,
+      "quoted_out": "996999105392504",
+      "realized_in": "1000000000000000",
+      "realized_out": "967089132230729",
+      "deviation_bps": 299,
+      "verdict": "underpaid",
+      "swap_gas_used": 92961,
+      "revert_reason": null
+    }
+  ],
+  "tolerance_bps": 50,
+  "credits_charged": 5
+}
+```
+
+If the run takes longer than 25 s the answer is `202` `{ "probe_request_id": "pr_...", "status": "running" }`;
+poll `GET /v1/probes/{id}`. The run continues even if you disconnect.
+
+**Headers:** `X-Credits-Cost` (on `200`, the final net charge; on `202`, the amount reserved) and
+`X-Credits-Remaining`.
+
+**Probe `status`**
+
+| Status | Meaning |
+|---|---|
+| `settled` | The swap went through; every field is set |
+| `reverted` | The swap reverted. `quoted_out`, `swap_gas_used` and `revert_reason` are set; `realized_in`, `realized_out` and `deviation_bps` are `null`. |
+| `quote_failed` | The quote reverted or returned 0, so no swap was attempted. `probe_tx_hash` and `block` are set if it happened on-chain. |
+| `not_run` | The request stopped (RPC failure, wallet out of funds) before this probe |
+
+**`verdict`**
+
+| Verdict | When |
+|---|---|
+| `as_quoted` | `abs(deviation_bps)` is at most `tolerance_bps` (50 by default) |
+| `underpaid` | Deviation is above the tolerance: less output per unit of input than quoted |
+| `overpaid` | Deviation is below minus the tolerance |
+| `reverted` | The swap reverted |
+| `null` | `quote_failed` and `not_run` |
+
+`deviation_bps = (quoted_out × realized_in − realized_out × probe_size) × 10000 / (quoted_out × realized_in)`.
+It compares output per unit of input, so a hook that takes less input than specified is judged fairly. Positive
+means the probe received less than quoted.
+
+**`revert_reason`:** `input_exceeded` (the swap would have taken more than `probe_size`; a safety guard),
+`out_of_gas` (the swap used at least 90% of the 2,000,000 gas it was given; a heuristic, a revert after heavy gas
+use can be mislabelled), otherwise the revert data as hex.
+
+If at least one probe has a result the response is `200`, even if later probes are `not_run`. If none has a
+result, the response is the error (`503 upstream_unavailable` or `503 probe_wallet_unfunded`) and the whole
+reservation is refunded.
+
+#### `GET /v1/probes/{id}`
+
+Returns the same body as above, `202` while running, or the stored error. Only the user who created the request
+can see it; anyone else gets `404`.
+
+#### `GET /v1/pools/{chain}/{pool_id}/probes?limit=50&cursor=...`
+
+The most recent probes of a pool by **any** user, newest first (`limit` up to 200). It never includes user ids
+and costs no credits. Probes that did not run are left out.
+
+```json
+{
+  "probes": [
+    { "probe_size": "1000000000000000", "status": "settled", "probe_tx_hash": "0x...", "block": 69612257,
+      "quoted_out": "...", "realized_in": "...", "realized_out": "...", "deviation_bps": 299, "verdict": "underpaid",
+      "swap_gas_used": 92961, "revert_reason": null, "zero_for_one": true, "hook_code_hash": "0x...", "created_at": 1796464700 }
+  ],
+  "next_cursor": null
+}
+```
+
+### Credits
+
+- A new account gets `FREE_CREDITS` (20). A probe costs `PROBE_CREDITS` (5) **per probe size that is charged**.
+- A probe is charged when its swap was attempted, whether it settled or reverted (those cost the service gas).
+  `quote_failed` and `not_run` probes are not charged.
+- The full cost (`5 × number of sizes`) is reserved before anything runs, so two parallel requests cannot spend
+  the same credits. When the request completes, the uncharged part is refunded. Both appear in `/v1/me/ledger`.
+- Auth, account, inspection, history and chain routes cost nothing.
+- There is no billing or top-up API in v1; credits are adjusted by hand (see Operating notes).
+
+## Test fixtures
+
+Unichain Sepolia has fixture pools (token pair `tUSD`/`tETH`, fee 3000, tick spacing 60) whose hooks behave in
+known ways. Addresses are in [`contracts/deployments/unichain-sepolia.json`](contracts/deployments/unichain-sepolia.json).
+
+| Fixture hook | Expected result |
+|---|---|
+| `honest` (after_swap only) | `as_quoted`; `can_change_output: false` |
+| `fixed-fee` (fee through after_swap return delta) | `as_quoted`: the fee is in the quote too |
+| `size-dir-fee` (fee by size and direction) | `as_quoted`, for the same reason |
+| `sender-aware-fee` (charges 3% unless the caller is V4Quoter) | `underpaid`, about 300 bps |
+| `sender-aware-rebate` (pays a rebate unless the caller is V4Quoter) | `overpaid` |
+| `reverting` (reverts unless the caller is V4Quoter) | `reverted` |
+| `gas-heavy` | `settled` with a high `swap_gas_used` |
+| `gas-oog` (burns more than the gas limit) | `reverted`, `out_of_gas` |
+| `no-hook` | `400` `no_hook` |
+
+## Repository layout
 
 | Path | What |
 |---|---|
@@ -21,7 +383,7 @@ No web UI; the API is described at `GET /openapi.json`.
 pnpm install
 pnpm test                 # unit tests, no network
 pnpm test:e2e             # live fixture suite on Unichain Sepolia; spends testnet gas
-pnpm test:contracts       # Foundry (needs RPC_UNICHAIN_SEPOLIA in the environment for fork tests)
+pnpm test:contracts       # Foundry (fork tests need RPC_UNICHAIN_SEPOLIA in the environment)
 pnpm dev                  # wrangler dev; reads secrets from .dev.vars
 ```
 
@@ -32,13 +394,10 @@ Local secrets (gitignored): `.dev.vars` holds `RPC_UNICHAIN_SEPOLIA`, `JWT_SIGNI
 
 1. `wrangler d1 create aggy-hooks`, then put the id in `wrangler.jsonc` (`d1_databases[0].database_id`).
 2. `wrangler d1 migrations apply aggy-hooks --remote`
-3. Secrets: `wrangler secret put` for `JWT_SIGNING_KEY` (32+ random bytes), `TOKEN_PEPPER` (32+ random bytes),
-   `PROBE_WALLET_KEY`, `RPC_UNICHAIN_SEPOLIA`.
+3. Secrets: `JWT_SIGNING_KEY` and `TOKEN_PEPPER` (32+ random bytes each), `PROBE_WALLET_KEY`, `RPC_UNICHAIN_SEPOLIA`.
+   Set them with `wrangler secret put`, or pass `--secrets-file` to `wrangler deploy`.
 4. Onboard `aggy.site` in Cloudflare Email Service and verify the `no-reply@aggy.site` sender.
-5. `wrangler deploy`, then route a hostname to the Worker.
-
-Adjusting credits by hand (there is no admin API in v1): update `users.credits` and insert an `adjustment`
-row into `ledger` in the same transaction.
+5. `wrangler deploy`. The route (`hooks.aggy.site`, a custom domain) and account id are in `wrangler.jsonc`.
 
 ## Operating notes
 
@@ -46,3 +405,7 @@ row into `ledger` in the same transaction.
   `503 probe_wallet_unfunded`. Top up `AggyProbe` by minting test tokens to it (`MockToken.mint`).
 - One `ProbeRunner` Durable Object per chain owns the probe wallet nonce. Jobs are persisted and processed
   from an alarm, so a run completes even if the client disconnects.
+- Adjusting credits by hand: in one transaction, insert an `adjustment` row into `ledger` (credits = the delta,
+  `balance_after` = the new balance) and update `users.credits`.
+- Configuration (Worker vars): `FREE_CREDITS`, `PROBE_CREDITS`, `SUPPORTED_CHAINS`, `MAX_PROBE_SIZES`,
+  `DEVIATION_TOLERANCE_BPS`, `PROBE_GAS_LIMIT`, `PROBE_SYNC_TIMEOUT_S`, `IDEMPOTENCY_TTL_H`, `EMAIL_FROM`.
