@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { getAddress } from 'viem';
 import { api, signUp } from './helpers.js';
 import { sha256Hex, nowSec } from '../src/lib/crypto.js';
 import { parsePoolKey } from '../src/lib/validate.js';
@@ -26,9 +28,9 @@ describe('public routes', () => {
 
   it('GET /openapi.json documents every route and states the verdict scope', async () => {
     const j = await (await api('/openapi.json')).json();
-    expect(Object.keys(j.paths)).toEqual(expect.arrayContaining(['/v1/probes', '/v1/probes/{id}', '/v1/pools/inspect', '/v1/pools/{chain}/{pool_id}/probes', '/v1/chains']));
+    expect(Object.keys(j.paths)).toEqual(expect.arrayContaining(['/v1/probes', '/v1/probes/{id}', '/v1/pools/inspect', '/v1/pools/{chain}/{pool_id}/probes', '/v1/chains', '/v1/hooks', '/v1/hooks/{chain}/{address}']));
     expect(JSON.stringify(j)).toContain('ONE swap');
-    expect(j.info.version).toBe('0.4.0');
+    expect(j.info.version).toBe('0.5.0');
     expect(j.components.schemas.ProbeRequest.required).toContain('probe_size');
     expect(JSON.stringify(j)).not.toMatch(/per probe size|"probes":\{"type":"array"/);
   });
@@ -193,5 +195,68 @@ describe('inspection helpers', () => {
 
   it('computes the same pool id as v4 for a known key', () => {
     expect(computePoolId({ currency0: T0, currency1: T1, fee: 3000, tickSpacing: 60, hooks: HOOK })).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+});
+
+describe('hook directory', () => {
+  // A fresh hook address per test, so other tests' registry rows and probes do not leak in.
+  let HOOK2;
+  let n = 0;
+  beforeEach(() => { HOOK2 = getAddress('0x' + (0x1000 + ++n).toString(16).padStart(40, '0')); });
+  const newPid = () => '0x' + 'dd'.repeat(16) + n.toString(16).padStart(32, '0');
+  async function seed(fee, poolId) {
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO hooks (chain, address, code_hash, implementation, first_seen, last_seen) VALUES ('unichain-sepolia', ?, '0xabc', NULL, 100, 200)").bind(HOOK2),
+      env.DB.prepare("INSERT INTO hook_pools (chain, pool_id, hook_id, currency0, currency1, fee, tick_spacing, first_seen, last_seen) VALUES ('unichain-sepolia', ?, (SELECT id FROM hooks WHERE address = ?), ?, ?, ?, 60, 100, 200)").bind(poolId, HOOK2, T0, T1, fee),
+    ]);
+  }
+
+  it('requires authentication', async () => {
+    expect((await api('/v1/hooks')).status).toBe(401);
+    expect((await api(`/v1/hooks/unichain-sepolia/${HOOK2}`)).status).toBe(401);
+  });
+
+  it('lists a hook with permissions, counts and a pool key that can be fed back to inspect', async () => {
+    const s = await signUp();
+    const p1 = newPid();
+    await seed(3000, p1);
+    const list = await (await api('/v1/hooks?chain=unichain-sepolia', { token: s.access_token })).json();
+    const h = list.hooks.find((x) => x.address === HOOK2);
+    expect(h).toMatchObject({ chain: 'unichain-sepolia', code_hash: '0xabc', pool_count: 1, probe_count: 0, last_probe: null });
+    expect(h.permissions).toEqual(hookPermissions(HOOK2));
+    expect(list.next_cursor).toBeNull();
+
+    const d = await (await api(`/v1/hooks/unichain-sepolia/${HOOK2.toLowerCase()}`, { token: s.access_token })).json();
+    expect(d.address).toBe(HOOK2);
+    expect(d.pools).toEqual([expect.objectContaining({ pool_id: p1, hooks: HOOK2, currency0: T0, currency1: T1, fee: 3000, tick_spacing: 60, dynamic_fee: false })]);
+    expect(() => parsePoolKey(d.pools[0])).not.toThrow();
+  });
+
+  it('counts probes on the hook\'s pools and reports the latest verdict', async () => {
+    const s = await signUp();
+    const pid = newPid();
+    await seed(3000, pid);
+    await env.DB.prepare("INSERT INTO probe_requests (id, user_id, request_hash, chain, pool_id, pool_key, zero_for_one, hook_data, can_change_output, can_affect_swap, status, credits_reserved, created_at) VALUES ('pr_dir', ?, 'h', 'unichain-sepolia', ?, '{}', 1, '0x', 1, 1, 'completed', 5, 300)").bind((await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(s.email).first()).id, pid).run();
+    await env.DB.prepare("INSERT INTO probes (probe_request_id, position, chain, pool_id, probe_size, status, deviation_bps, verdict, created_at) VALUES ('pr_dir', 0, 'unichain-sepolia', ?, '1', 'settled', 299, 'underpaid', 300)").bind(pid).run();
+    const d = await (await api(`/v1/hooks/unichain-sepolia/${HOOK2}`, { token: s.access_token })).json();
+    expect(d.probe_count).toBe(1);
+    expect(d.last_probe).toEqual({ verdict: 'underpaid', deviation_bps: 299, created_at: 300 });
+    expect(d.pools.find((p) => p.pool_id === pid).last_probe.verdict).toBe('underpaid');
+  });
+
+  it('a dynamic-fee pool makes the hook able to change output', async () => {
+    const s = await signUp();
+    await seed(0x800000, newPid());
+    const d = await (await api(`/v1/hooks/unichain-sepolia/${HOOK2}`, { token: s.access_token })).json();
+    expect(d.can_change_output).toBe(true);
+    expect(d.pools.some((p) => p.dynamic_fee)).toBe(true);
+  });
+
+  it('rejects a bad chain or address and 404s an unknown hook', async () => {
+    const s = await signUp();
+    expect((await api('/v1/hooks?chain=nope', { token: s.access_token })).status).toBe(400);
+    expect((await api('/v1/hooks/unichain-sepolia/0x123', { token: s.access_token })).status).toBe(400);
+    const r = await api('/v1/hooks/unichain-sepolia/0x0000000000000000000000000000000000000001', { token: s.access_token });
+    expect(r.status).toBe(404);
   });
 });

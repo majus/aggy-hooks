@@ -1,6 +1,7 @@
 import { encodeAbiParameters, keccak256, getAddress, zeroAddress } from 'viem';
 import { stateViewAbi } from './abi.js';
 import { publicClient, rpc } from './chain-client.js';
+import { recordPool } from './registry.js';
 
 export const DYNAMIC_FEE_FLAG = 0x800000;
 // EIP-1967 implementation slot: keccak256("eip1967.proxy.implementation") - 1
@@ -69,5 +70,7 @@ export async function inspectPool(env, chain, key) {
       ...swapEffects(permissions, dynamicFee),
     };
   }
-  return { chain: chain.slug, pool_id: poolId, initialized, dynamic_fee: dynamicFee, hook };
+  const result = { chain: chain.slug, pool_id: poolId, initialized, dynamic_fee: dynamicFee, hook };
+  await recordPool(env, chain, key, result);
+  return result;
 }

@@ -381,6 +381,43 @@ and costs no credits. Probes that did not run are left out. Each entry is the fl
 }
 ```
 
+### Hook directory (free)
+
+Every route above needs a pool key, so the directory is where you can find one. It lists hooks and their pools.
+It only knows pools that `POST /v1/pools/inspect` or a probe has already touched (they must be initialized, and have a hook with code),
+so it is not an index of the chain. It grows as people use the API. Both routes cost no credits.
+
+#### `GET /v1/hooks?chain=&limit=50&cursor=...`
+
+Hooks, newest first (`limit` up to 200). `chain` is optional.
+
+```json
+{
+  "hooks": [
+    { "chain": "unichain-sepolia", "address": "0x...", "code_hash": "0x...", "implementation": null,
+      "permissions": { "before_swap": true, "...": false }, "can_change_output": true, "can_affect_swap": true,
+      "pool_count": 1, "probe_count": 3,
+      "last_probe": { "verdict": "underpaid", "deviation_bps": 299, "created_at": 1796464700 },
+      "first_seen": 1796460000, "last_seen": 1796464700 }
+  ],
+  "next_cursor": null
+}
+```
+
+`can_change_output` is also true when any known pool of the hook has a dynamic fee. `last_probe` is the newest probe on any of the hook's pools, by any user.
+
+#### `GET /v1/hooks/{chain}/{address}?limit=50`
+
+The same fields, plus `pools` (newest first). Each pool has the pool key under the names the other routes use, so you can pass it on unchanged:
+
+```json
+{ "pool_id": "0x...", "hooks": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 3000, "tick_spacing": 60,
+  "dynamic_fee": false, "probe_count": 3, "last_probe": null, "first_seen": 1796460000, "last_seen": 1796464700 }
+```
+
+Send `{ "chain": ..., "pool": { "hooks", "currency0", "currency1", "fee", "tick_spacing" } }` to `/v1/pools/inspect` or `/v1/probes`.
+`404 not_found` if no pool with this hook has been seen on that chain.
+
 ### Credits
 
 - A new account gets `FREE_CREDITS` (20). A probe request costs `PROBE_CREDITS` (5), once.
@@ -388,7 +425,7 @@ and costs no credits. Probes that did not run are left out. Each entry is the fl
   `credits_charged` is 5 or 0. `quote_failed` is not charged.
 - The 5 credits are reserved before anything runs, so two parallel requests cannot spend
   the same credits. When the request completes, an uncharged reservation is refunded. Both appear in `/v1/me/ledger`.
-- Auth, account, inspection, history and chain routes cost nothing.
+- Auth, account, inspection, history, hook directory and chain routes cost nothing.
 - There is no billing or top-up API in v1; credits are adjusted by hand (see Operating notes).
 
 ## Test fixtures
