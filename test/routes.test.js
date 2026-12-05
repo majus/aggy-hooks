@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { api, signUp } from './helpers.js';
+import { sha256Hex, nowSec } from '../src/lib/crypto.js';
+import { parsePoolKey } from '../src/lib/validate.js';
 import { hookPermissions, swapEffects, computePoolId } from '../src/inspect.js';
 
 const T0 = '0x201d8edcc2771ab0b09966d23ae973eebb541ef0';
 const T1 = '0xc3e3820a727b746dbed2b34ac2cac138a9dc41d7';
 const HOOK = '0x95896608Ef55792508665904f916Ccf77c5cc044';
 const pool = (over = {}) => ({ hooks: HOOK, currency0: T0, currency1: T1, fee: 3000, tick_spacing: 60, ...over });
-const body = (over = {}) => ({ chain: 'unichain-sepolia', pool: pool(), probe_sizes: ['1000000000000000'], ...over });
+const body = (over = {}) => ({ chain: 'unichain-sepolia', pool: pool(), probe_size: '1000000000000000', ...over });
 
 async function post(path, token, b, headers) {
   const res = await api(path, { method: 'POST', token, body: b, headers });
@@ -26,6 +28,9 @@ describe('public routes', () => {
     const j = await (await api('/openapi.json')).json();
     expect(Object.keys(j.paths)).toEqual(expect.arrayContaining(['/v1/probes', '/v1/probes/{id}', '/v1/pools/inspect', '/v1/pools/{chain}/{pool_id}/probes', '/v1/chains']));
     expect(JSON.stringify(j)).toContain('ONE swap');
+    expect(j.info.version).toBe('0.4.0');
+    expect(j.components.schemas.ProbeRequest.required).toContain('probe_size');
+    expect(JSON.stringify(j)).not.toMatch(/per probe size|"probes":\{"type":"array"/);
   });
 
   it('unknown routes return the error shape', async () => {
@@ -45,12 +50,14 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     const cases = [
       [{ chain: undefined }, 400, 'invalid_request'],
       [{ chain: 'mainnet' }, 400, 'unsupported_chain'],
-      [{ chain: 'UNICHAIN-SEPOLIA', probe_sizes: [] }, 400, 'invalid_request'],
-      [{ probe_sizes: ['1', '2', '3', '4', '5', '6'] }, 400, 'invalid_request'],
-      [{ probe_sizes: ['0'] }, 400, 'invalid_request'],
-      [{ probe_sizes: ['-5'] }, 400, 'invalid_request'],
-      [{ probe_sizes: ['1.5'] }, 400, 'invalid_request'],
-      [{ probe_sizes: ['1000000000000000001'] }, 400, 'probe_too_large'],
+      [{ probe_size: undefined }, 400, 'invalid_request'],
+      [{ probe_size: '0' }, 400, 'invalid_request'],
+      [{ probe_size: '-5' }, 400, 'invalid_request'],
+      [{ probe_size: '1.5' }, 400, 'invalid_request'],
+      [{ probe_size: '' }, 400, 'invalid_request'],
+      [{ probe_size: 1000 }, 400, 'invalid_request'], // must be a string
+      [{ probe_size: ['1000'] }, 400, 'invalid_request'],
+      [{ probe_size: '1000000000000000001' }, 400, 'probe_too_large'],
       [{ zero_for_one: 'yes' }, 400, 'invalid_request'],
       [{ hook_data: '0xzz' }, 400, 'invalid_request'],
       [{ pool: pool({ hooks: '0x1234' }) }, 400, 'invalid_request'],
@@ -68,6 +75,15 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     expect(me.credits).toBe(20);
   });
 
+  it('rejects the removed probe_sizes array, naming probe_size, even next to probe_size', async () => {
+    const s = await signUp();
+    for (const over of [{ probe_size: undefined, probe_sizes: ['1000'] }, { probe_sizes: ['1000'] }, { probe_sizes: [] }]) {
+      const r = await post('/v1/probes', s.access_token, body(over));
+      expect([r.status, r.json.error.code, r.json.error.message]).toEqual([400, 'invalid_request', expect.stringContaining('probe_size')]);
+    }
+    expect((await (await api('/v1/me', { token: s.access_token })).json()).credits).toBe(20);
+  });
+
   it('rejects an invalid Idempotency-Key', async () => {
     const s = await signUp();
     const r = await post('/v1/probes', s.access_token, body(), { 'Idempotency-Key': 'x'.repeat(129) });
@@ -81,17 +97,82 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     expect((await post('/v1/pools/inspect', undefined, { chain: 'unichain-sepolia', pool: pool() })).status).toBe(401);
   });
 
-  it('GET /v1/probes/{id} is private to the creator (404 for anyone else)', async () => {
+  const seedRequest = async (env, email, id, { status = 'completed', idem = null, hash = 'h', charged = 5 } = {}) =>
+    env.DB.prepare(
+      `INSERT INTO probe_requests (id, user_id, idempotency_key, request_hash, chain, pool_id, pool_key, zero_for_one, hook_data, can_change_output, can_affect_swap, status, credits_reserved, credits_charged, created_at, completed_at)
+       SELECT ?, id, ?, ?, 'unichain-sepolia', ?, ?, 1, '0x', 1, 1, ?, 5, ?, ?, ? FROM users WHERE email = ?`,
+    ).bind(id, idem, hash, '0x' + '11'.repeat(32), JSON.stringify({ currency0: T0, currency1: T1, fee: 3000, tickSpacing: 60, hooks: HOOK }), status, status === 'completed' ? charged : null, nowSec(), status === 'completed' ? nowSec() : null, email).run();
+  const seedProbe = (env, id, position, size, extra = "'settled', '0xabc', 7, '99', '100', '98', 100, 'underpaid', 90000") =>
+    env.DB.prepare(
+      `INSERT INTO probes (probe_request_id, position, chain, pool_id, probe_size, status, probe_tx_hash, block, quoted_out, realized_in, realized_out, deviation_bps, verdict, swap_gas_used, created_at)
+       VALUES (?, ?, 'unichain-sepolia', ?, ?, ${extra}, 1)`,
+    ).bind(id, position, '0x' + '11'.repeat(32), size).run();
+
+  it('GET /v1/probes/{id} returns one flat probe, is free, and is private to the creator', async () => {
     const a = await signUp();
     const b = await signUp();
     const { env } = await import('cloudflare:workers');
-    await env.DB.prepare(
-      `INSERT INTO probe_requests (id, user_id, request_hash, chain, pool_id, pool_key, zero_for_one, hook_data, can_change_output, can_affect_swap, status, credits_reserved, credits_charged, created_at, completed_at)
-       SELECT 'pr_priv', id, 'h', 'unichain-sepolia', ?, '{"currency0":"a","currency1":"b","fee":1,"tickSpacing":1,"hooks":"c"}', 1, '0x', 0, 0, 'completed', 5, 0, 1, 1 FROM users WHERE email = ?`,
-    ).bind('0x' + '11'.repeat(32), a.email).run();
-    expect((await api('/v1/probes/pr_priv', { token: a.access_token })).status).toBe(200);
+    await seedRequest(env, a.email, 'pr_priv');
+    await seedProbe(env, 'pr_priv', 0, '1000');
+    const got = await api('/v1/probes/pr_priv', { token: a.access_token });
+    expect(got.status).toBe(200);
+    expect(got.headers.get('x-credits-cost')).toBe('5'); // the amount charged for this request, not a fee for reading
+    expect(got.headers.get('x-credits-remaining')).toBe('20'); // reading never touches the balance
+    const j = await got.json();
+    expect(j).toMatchObject({
+      probe_request_id: 'pr_priv', state: 'completed', chain: 'unichain-sepolia', zero_for_one: true, tolerance_bps: 50, credits_charged: 5,
+      probe_size: '1000', probe_status: 'settled', probe_tx_hash: '0xabc', block: 7, quoted_out: '99', realized_in: '100', realized_out: '98',
+      deviation_bps: 100, verdict: 'underpaid', swap_gas_used: 90000, revert_reason: null,
+    });
+    expect(j.pool.pool_id).toBe('0x' + '11'.repeat(32));
+    expect(j).not.toHaveProperty('probes');
+    expect(j).not.toHaveProperty('status');
     expect((await api('/v1/probes/pr_priv', { token: b.access_token })).status).toBe(404);
     expect((await api('/v1/probes/pr_missing', { token: a.access_token })).status).toBe(404);
+  });
+
+  it('a request stored with several probes (pre-0.4) reads back as its first probe only', async () => {
+    const a = await signUp();
+    const { env } = await import('cloudflare:workers');
+    await seedRequest(env, a.email, 'pr_legacy');
+    await seedProbe(env, 'pr_legacy', 0, '1000');
+    await seedProbe(env, 'pr_legacy', 1, '2000');
+    const j = await (await api('/v1/probes/pr_legacy', { token: a.access_token })).json();
+    expect(j.probe_size).toBe('1000');
+    expect(j).not.toHaveProperty('probes');
+  });
+
+  it('a running request answers 202 with the same flat shape and null probe fields', async () => {
+    const a = await signUp();
+    const { env } = await import('cloudflare:workers');
+    await seedRequest(env, a.email, 'pr_run', { status: 'running' });
+    await seedProbe(env, 'pr_run', 0, '1000', "'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL");
+    const r = await api('/v1/probes/pr_run', { token: a.access_token });
+    expect(r.status).toBe(202);
+    expect(r.headers.get('x-credits-cost')).toBe('5'); // reserved
+    const j = await r.json();
+    expect(j).toMatchObject({
+      probe_request_id: 'pr_run', state: 'running', probe_size: null, probe_status: null, probe_tx_hash: null, block: null, quoted_out: null,
+      realized_in: null, realized_out: null, deviation_bps: null, verdict: null, swap_gas_used: null, revert_reason: null, credits_charged: null,
+    });
+  });
+
+  it('Idempotency-Key replays the stored result without a second swap; another body is a 409', async () => {
+    const a = await signUp();
+    const { env } = await import('cloudflare:workers');
+    const b = body();
+    const hash = await sha256Hex(JSON.stringify([b.chain, parsePoolKey(b.pool), true, b.probe_size, '0x']));
+    await seedRequest(env, a.email, 'pr_idem', { idem: 'key-1', hash });
+    await seedProbe(env, 'pr_idem', 0, b.probe_size);
+    const first = await api('/v1/probes', { method: 'POST', token: a.access_token, body: b, headers: { 'Idempotency-Key': 'key-1' } });
+    const second = await api('/v1/probes', { method: 'POST', token: a.access_token, body: b, headers: { 'Idempotency-Key': 'key-1' } });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual(await second.json());
+    expect(second.headers.get('x-credits-cost')).toBe('5');
+    const conflict = await post('/v1/probes', a.access_token, body({ probe_size: '2000' }), { 'Idempotency-Key': 'key-1' });
+    expect([conflict.status, conflict.json.error.code]).toEqual([409, 'idempotency_conflict']);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM probe_requests').first()).n).toBeGreaterThan(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM probe_requests WHERE idempotency_key = 'key-1'").first()).n).toBe(1);
   });
 });
 

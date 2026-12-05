@@ -21,29 +21,34 @@ const ERROR_MESSAGE = {
   probe_wallet_unfunded: 'The probe contract lacks the input currency or the probe wallet lacks gas',
 };
 
-/** Public shape of one probe row (§5.5). */
-function probeView(r) {
+/** The flat probe fields (§5.5). `row` is null while the request runs: every field is null then. */
+function probeFields(row) {
   return {
-    probe_size: r.probe_size,
-    status: r.status === 'pending' ? 'not_run' : r.status,
-    probe_tx_hash: r.probe_tx_hash,
-    block: r.block,
-    quoted_out: r.quoted_out,
-    realized_in: r.realized_in,
-    realized_out: r.realized_out,
-    deviation_bps: r.deviation_bps,
-    verdict: r.verdict,
-    swap_gas_used: r.swap_gas_used,
-    revert_reason: r.revert_reason,
+    probe_size: row?.probe_size ?? null,
+    probe_status: row ? (row.status === 'pending' ? 'not_run' : row.status) : null,
+    probe_tx_hash: row?.probe_tx_hash ?? null,
+    block: row?.block ?? null,
+    quoted_out: row?.quoted_out ?? null,
+    realized_in: row?.realized_in ?? null,
+    realized_out: row?.realized_out ?? null,
+    deviation_bps: row?.deviation_bps ?? null,
+    verdict: row?.verdict ?? null,
+    swap_gas_used: row?.swap_gas_used ?? null,
+    revert_reason: row?.revert_reason ?? null,
   };
 }
 
+/**
+ * Builds the one result shape. A request owns exactly one probe row (position 0). Requests stored before
+ * v0.4 could own several; those read back as their first probe, so there is never a second shape.
+ */
 async function loadResult(env, cfg, req) {
-  const rows = await env.DB.prepare('SELECT * FROM probes WHERE probe_request_id = ? ORDER BY position').bind(req.id).all();
+  const done = req.status === 'completed';
+  const row = done ? await env.DB.prepare('SELECT * FROM probes WHERE probe_request_id = ? ORDER BY position LIMIT 1').bind(req.id).first() : null;
   const key = JSON.parse(req.pool_key);
   return {
     probe_request_id: req.id,
-    status: req.status,
+    state: req.status,
     chain: req.chain,
     pool: {
       pool_id: req.pool_id, currency0: key.currency0, currency1: key.currency1, fee: key.fee, tick_spacing: key.tickSpacing, hooks: key.hooks,
@@ -53,9 +58,9 @@ async function loadResult(env, cfg, req) {
       can_change_output: !!req.can_change_output, can_affect_swap: !!req.can_affect_swap,
     },
     zero_for_one: !!req.zero_for_one,
-    probes: rows.results.map(probeView),
+    ...probeFields(row),
     tolerance_bps: cfg.toleranceBps,
-    credits_charged: req.credits_charged,
+    credits_charged: done ? req.credits_charged : null,
   };
 }
 
@@ -66,7 +71,7 @@ async function respond(c, cfg, req) {
   c.set('probeRequestId', req.id);
   if (req.status === 'running') {
     c.header('X-Credits-Cost', String(req.credits_reserved));
-    return c.json({ probe_request_id: req.id, status: 'running' }, 202);
+    return c.json(await loadResult(c.env, cfg, req), 202);
   }
   c.header('X-Credits-Cost', String(req.credits_charged ?? 0));
   if (req.error_code) {
@@ -100,18 +105,17 @@ probes.post('/', async (c) => {
   if (body.zero_for_one !== undefined && typeof body.zero_for_one !== 'boolean') throw badRequest('zero_for_one must be a boolean');
   const zeroForOne = body.zero_for_one ?? true;
   const hookData = parseHex(body.hook_data, 'hook_data');
-  if (!Array.isArray(body.probe_sizes) || body.probe_sizes.length < 1 || body.probe_sizes.length > cfg.maxProbeSizes) {
-    throw badRequest(`probe_sizes must have 1 to ${cfg.maxProbeSizes} entries`);
-  }
+  if ('probe_sizes' in body) throw badRequest('probe_sizes is no longer accepted; send probe_size, one amount per request');
+  if (typeof body.probe_size !== 'string') throw badRequest('probe_size is required: the exact input as a decimal string');
   if (poolKey.hooks === ZERO_ADDRESS) throw new ApiError(400, 'no_hook', 'This pool has no hook; there is nothing to probe');
 
   const inputCurrency = zeroForOne ? poolKey.currency0 : poolKey.currency1;
   const token = chain.probeTokens.find((t) => t.address === inputCurrency);
   if (!token) throw new ApiError(400, 'unsupported_input_currency', 'The probe contract does not hold this input currency');
-  const sizes = body.probe_sizes.map((s, i) => parseAmount(s, `probe_sizes[${i}]`, token.maxProbeAmount));
+  const size = parseAmount(body.probe_size, 'probe_size', token.maxProbeAmount);
 
   // Idempotency: the hash covers everything that defines the request.
-  const requestHash = await sha256Hex(JSON.stringify([chain.slug, poolKey, zeroForOne, sizes.map(String), hookData]));
+  const requestHash = await sha256Hex(JSON.stringify([chain.slug, poolKey, zeroForOne, size.toString(), hookData]));
   if (idemKey) {
     const prior = await env.DB.prepare('SELECT * FROM probe_requests WHERE user_id = ? AND idempotency_key = ?').bind(user.id, idemKey).first();
     if (prior) {
@@ -128,7 +132,6 @@ probes.post('/', async (c) => {
   const inspected = await inspectPool(env, chain, poolKey);
   if (!inspected.initialized) throw new ApiError(404, 'pool_not_found', 'Pool is not initialized');
   const client = publicClient(env, chain);
-  const total = sizes.reduce((a, b) => a + b, 0n);
   const [held, gas] = await rpc(() =>
     Promise.all([
       inputCurrency === ZERO_ADDRESS
@@ -137,16 +140,16 @@ probes.post('/', async (c) => {
       client.getBalance({ address: privateKeyToAddress(env.PROBE_WALLET_KEY) }),
     ]),
   );
-  if (held < total || gas < chain.minWalletBalance) {
+  if (held < size || gas < chain.minWalletBalance) {
     throw new ApiError(503, 'probe_wallet_unfunded', ERROR_MESSAGE.probe_wallet_unfunded);
   }
 
   // --- reserve credits, then hand off to the chain's Durable Object ---
   const id = newId('pr');
-  const cost = cfg.probeCredits * sizes.length;
+  const cost = cfg.probeCredits;
   try {
     await reserveCredits(env, {
-      user, cost, probes: sizes,
+      user, cost, size,
       request: {
         id, idempotencyKey: idemKey, hash: requestHash, chain: chain.slug, poolId: inspected.pool_id, poolKey,
         zeroForOne, hookData, hookCodeHash: inspected.hook.code_hash, hookImplementation: inspected.hook.implementation,
@@ -166,7 +169,7 @@ probes.post('/', async (c) => {
   try {
     await env.PROBE_RUNNER.getByName(chain.slug).enqueue({
       requestId: id, userId: user.id, chain: chain.slug, pool: poolKey, zeroForOne, hookData,
-      sizes: sizes.map(String), probeCredits: cfg.probeCredits,
+      size: size.toString(), probeCredits: cfg.probeCredits,
     });
   } catch (err) {
     // Nothing ran: refund the whole reservation (§4.1 step 5).
@@ -204,7 +207,7 @@ poolHistory.get('/:chain/:poolId/probes', async (c) => {
   ).bind(chain.slug, poolId, useCursor ? cursor : null, useCursor ? cursor : null, limit + 1).all();
   const page = rows.results.slice(0, limit);
   return c.json({
-    probes: page.map(({ id, zero_for_one, hook_code_hash, created_at, ...r }) => ({ ...probeView({ ...r, probe_size: r.probe_size }), zero_for_one: !!zero_for_one, hook_code_hash, created_at })),
+    probes: page.map((r) => ({ ...probeFields(r), zero_for_one: !!r.zero_for_one, hook_code_hash: r.hook_code_hash, created_at: r.created_at })),
     next_cursor: rows.results.length > limit ? String(page[page.length - 1].id) : null,
   });
 });

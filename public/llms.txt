@@ -15,7 +15,7 @@ Authentication uses an email one-time code, then `Authorization: Bearer <token>`
 
 - `GET /v1/chains` (free, public): enabled chains and the currencies the probe contract holds.
 - `POST /v1/pools/inspect` (free): reads the pool key, pool state and the hook's code, including its permission flags. Sends nothing on-chain.
-- `POST /v1/probes` (5 credits per probe size): runs one real probe swap per size (1 to 5), each with a fresh quote. Returns per probe `quoted_out`, `realized_out`, `deviation_bps` and a `verdict`: `as_quoted`, `underpaid`, `overpaid` or `reverted`. Credits are reserved first and the unused part is refunded. Send an `Idempotency-Key` header to retry safely.
+- `POST /v1/probes` (5 credits per request): runs one real probe swap at one `probe_size` (exact input, decimal string), with a fresh quote. Returns a flat result with `state`, `probe_status`, `quoted_out`, `realized_out`, `deviation_bps` and a `verdict`: `as_quoted`, `underpaid`, `overpaid` or `reverted`. Charged 5 credits if the swap was attempted, else 0 (`credits_charged`, header `X-Credits-Cost`). To probe several sizes, send several requests. Send an `Idempotency-Key` header to retry safely.
 - `GET /v1/probes/{id}`: a stored probe request.
 - `GET /v1/pools/{chain}/{pool_id}/probes`: probe history for a pool.
 - `GET /v1/me`, `GET /v1/me/ledger`: balance and credit ledger (free).

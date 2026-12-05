@@ -2,12 +2,12 @@ import { nowSec } from '../lib/crypto.js';
 import { ApiError } from '../lib/errors.js';
 
 /**
- * §4.1 step 2: one D1 batch that deducts the cost (guarded by credits >= cost), writes the charge
+ * §4.1 step 2: one D1 batch that deducts the cost (one probe per request) (guarded by credits >= cost), writes the charge
  * ledger row and inserts the probe_requests row. Each statement is guarded by changes() > 0 so a
  * failed guard leaves nothing behind. Returns true when reserved; throws 402 when credits are short.
  * A duplicate (user_id, idempotency_key) makes the batch throw, which the caller handles.
  */
-export async function reserveCredits(env, { user, cost, request, probes }) {
+export async function reserveCredits(env, { user, cost, request, size }) {
   const now = nowSec();
   const stmts = [
     env.DB.prepare('UPDATE users SET credits = credits - ?1 WHERE id = ?2 AND credits >= ?1').bind(cost, user.id),
@@ -23,20 +23,18 @@ export async function reserveCredits(env, { user, cost, request, probes }) {
     env.DB.prepare(
       `INSERT INTO ledger (user_id, kind, credits, balance_after, probe_request_id, detail, created_at)
        SELECT ?, 'charge', ?, (SELECT credits FROM users WHERE id = ?), ?, ?, ? WHERE changes() > 0`,
-    ).bind(user.id, -cost, user.id, request.id, `reserve for ${probes.length} probe(s)`, now),
-    ...probes.map((size, position) =>
-      env.DB.prepare(
-        `INSERT INTO probes (probe_request_id, position, chain, pool_id, probe_size, status, created_at)
-         SELECT ?, ?, ?, ?, ?, 'pending', ? WHERE EXISTS (SELECT 1 FROM probe_requests WHERE id = ?)`,
-      ).bind(request.id, position, request.chain, request.poolId, size.toString(), now, request.id),
-    ),
+    ).bind(user.id, -cost, user.id, request.id, 'reserve for 1 probe', now),
+    env.DB.prepare(
+      `INSERT INTO probes (probe_request_id, position, chain, pool_id, probe_size, status, created_at)
+       SELECT ?, 0, ?, ?, ?, 'pending', ? WHERE EXISTS (SELECT 1 FROM probe_requests WHERE id = ?)`,
+    ).bind(request.id, request.chain, request.poolId, size.toString(), now, request.id),
   ];
   const res = await env.DB.batch(stmts);
   if (res[1].meta.changes !== 1) throw new ApiError(402, 'insufficient_credits', 'Not enough credits for this request');
 }
 
 /**
- * §4.1 steps 4-5: refund the probes that were not charged and record credits_charged.
+ * §4.1 steps 4-5: refund the reservation unless the swap was attempted and record credits_charged.
  * Idempotent: only the first call (status still 'running') changes anything.
  */
 export async function settleRequest(env, { requestId, userId, probeCredits, chargedProbes, errorCode = null }) {

@@ -13,7 +13,7 @@ const MAX_REPLACEMENTS = 3;
 const MAX_JOB_ATTEMPTS = 3;
 const NATIVE = '0x0000000000000000000000000000000000000000';
 
-/** The probe wallet or probe contract lacks funds. Stops the request; remaining probes are `not_run`. */
+/** The probe wallet or probe contract lacks funds. The probe is `not_run` and the request errors. */
 class UnfundedError extends Error {}
 /** The quote reverted or returned 0, so no swap is attempted. */
 class QuoteFailure extends Error {}
@@ -67,24 +67,20 @@ export class ProbeRunner extends DurableObject {
     const chain = CHAIN_MAP[job.chain];
     const cfg = loadConfig(env);
     let stop = null; // request-level failure code
+    const position = 0;
 
-    for (let position = 0; position < job.sizes.length; position++) {
-      const row = await env.DB.prepare('SELECT status FROM probes WHERE probe_request_id = ? AND position = ?').bind(job.requestId, position).first();
-      if (row && row.status !== 'pending') continue; // finished before an eviction
-      if (stop) {
-        await this.record(job, position, { status: 'not_run' });
-        continue;
-      }
+    const row = await env.DB.prepare('SELECT status FROM probes WHERE probe_request_id = ? AND position = ?').bind(job.requestId, position).first();
+    if (!row || row.status === 'pending') { // otherwise it finished before an eviction
       try {
         await this.record(job, position, await this.runOne(chain, cfg, job, position));
       } catch (err) {
         if (err instanceof QuoteFailure) {
           await this.record(job, position, { status: 'quote_failed' });
-          continue;
+        } else {
+          stop = err instanceof UnfundedError ? 'probe_wallet_unfunded' : 'upstream_unavailable';
+          console.error(JSON.stringify({ level: 'error', msg: 'probe_stopped', probe_request_id: job.requestId, code: stop, error: String(err?.shortMessage ?? err?.message ?? err).replace(/https?:\/\/\S+/g, '<url>') }));
+          await this.record(job, position, { status: 'not_run', error: stop });
         }
-        stop = err instanceof UnfundedError ? 'probe_wallet_unfunded' : 'upstream_unavailable';
-        console.error(JSON.stringify({ level: 'error', msg: 'probe_stopped', probe_request_id: job.requestId, code: stop, error: String(err?.shortMessage ?? err?.message ?? err).replace(/https?:\/\/\S+/g, '<url>') }));
-        await this.record(job, position, { status: 'not_run', error: stop });
       }
     }
     await this.finish(job, stop);
@@ -123,7 +119,7 @@ export class ProbeRunner extends DurableObject {
   async runOne(chain, cfg, job, position) {
     const client = publicClient(this.env, chain);
     const { account, client: wallet } = probeWallet(this.env, chain);
-    const size = BigInt(job.sizes[position]);
+    const size = BigInt(job.size ?? job.sizes[0]); // `sizes` only on jobs queued before v0.4
     const key = {
       currency0: job.pool.currency0, currency1: job.pool.currency1, fee: job.pool.fee,
       tickSpacing: job.pool.tickSpacing, hooks: job.pool.hooks,

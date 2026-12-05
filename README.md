@@ -59,7 +59,7 @@ curl -s $H/v1/probes        -H "authorization: Bearer $API_KEY" -H 'content-type
     "tick_spacing": 60
   },
   "zero_for_one": true,
-  "probe_sizes": ["1000000000000000"]
+  "probe_size": "1000000000000000"
 }
 ```
 
@@ -88,7 +88,7 @@ curl -s $H/v1/probes        -H "authorization: Bearer $API_KEY" -H 'content-type
 | 400 | `unsupported_chain` | Chain unknown or not enabled (slugs match case-insensitively) |
 | 400 | `no_hook` | Pool's `hooks` is the zero address; there is nothing to probe |
 | 400 | `unsupported_input_currency` | The probe contract does not hold the input currency |
-| 400 | `probe_too_large` | A probe size is above the currency's `max_probe_amount` |
+| 400 | `probe_too_large` | `probe_size` is above the currency's `max_probe_amount` |
 | 401 | `unauthorized` | Missing, malformed, expired or revoked credentials |
 | 401 | `invalid_code` | Sign-in code wrong, expired, already used, or out of attempts |
 | 402 | `insufficient_credits` | Balance is below the cost of the request. Nothing ran. |
@@ -232,8 +232,8 @@ Response `200`:
 
 #### `POST /v1/probes`
 
-Runs one probe per size, in order, one transaction each. Each probe takes a fresh quote, so the price movement
-caused by earlier probes in the request is part of its quote and does not count as deviation.
+Runs one probe at one size: a fresh quote and a real swap in one transaction. One request probes exactly one size, so
+the price is fixed per request (`PROBE_CREDITS`, 5). To probe several sizes, send several requests.
 
 Request:
 
@@ -241,12 +241,12 @@ Request:
 |---|---|---|
 | `chain` | yes | Chain slug |
 | `pool` | yes | Pool key (see above). `hooks` must not be the zero address. |
-| `probe_sizes` | yes | 1 to 5 exact-input amounts as decimal strings, each above 0 and at most the input currency's `max_probe_amount` |
+| `probe_size` | yes | Exact input in the input currency's smallest unit, as a decimal integer string, above 0 and at most its `max_probe_amount`. The former `probe_sizes` array is rejected with `400 invalid_request`. |
 | `zero_for_one` | no | Default `true`. The input currency is `currency0` when `true`, else `currency1`. It must be in the chain's `probe_tokens`. |
 | `hook_data` | no | `0x`-prefixed bytes, passed unchanged to both the quote and the swap. Default `0x`. |
 
 Header `Idempotency-Key` (1 to 128 printable ASCII characters) makes retries safe: within 24 hours, the same key
-with the same body returns the stored result (or `202` while it runs) without charging again; with a different
+with the same body returns the stored result (or `202` while it runs) without a second swap or charge; with a different
 body it returns `409`.
 
 Nothing is charged for a request rejected by validation or pre-checks. Credits are **reserved before any
@@ -257,45 +257,42 @@ Response `200` (also the body of `GET /v1/probes/{id}` when complete):
 ```json
 {
   "probe_request_id": "pr_...",
-  "status": "completed",
+  "state": "completed",
   "chain": "unichain-sepolia",
   "pool": { "pool_id": "0x...", "currency0": "0x...", "currency1": "0x...", "fee": 3000, "tick_spacing": 60, "hooks": "0x..." },
   "hook": { "code_hash": "0x...", "implementation": null, "can_change_output": true, "can_affect_swap": true },
   "zero_for_one": true,
-  "probes": [
-    {
-      "probe_size": "1000000000000000",
-      "status": "settled",
-      "probe_tx_hash": "0x...",
-      "block": 69612257,
-      "quoted_out": "996999105392504",
-      "realized_in": "1000000000000000",
-      "realized_out": "967089132230729",
-      "deviation_bps": 299,
-      "verdict": "underpaid",
-      "swap_gas_used": 92961,
-      "revert_reason": null
-    }
-  ],
+  "probe_size": "1000000000000000",
+  "probe_status": "settled",
+  "probe_tx_hash": "0x...",
+  "block": 69612257,
+  "quoted_out": "996999105392504",
+  "realized_in": "1000000000000000",
+  "realized_out": "967089132230729",
+  "deviation_bps": 299,
+  "verdict": "underpaid",
+  "swap_gas_used": 92961,
+  "revert_reason": null,
   "tolerance_bps": 50,
   "credits_charged": 5
 }
 ```
 
-If the run takes longer than 25 s the answer is `202` `{ "probe_request_id": "pr_...", "status": "running" }`;
-poll `GET /v1/probes/{id}`. The run continues even if you disconnect.
+If the run takes longer than 25 s the answer is `202` with the same body and `"state": "running"`: every probe
+field (`probe_size` to `revert_reason`) and `credits_charged` are `null`. Poll `GET /v1/probes/{id}`. The run
+continues even if you disconnect.
 
-**Headers:** `X-Credits-Cost` (on `200`, the final net charge; on `202`, the amount reserved) and
-`X-Credits-Remaining`.
+**Headers:** `X-Credits-Cost` (on `200`, the final net charge, 5 or 0; on `202`, the amount reserved) and
+`X-Credits-Remaining`. `GET /v1/probes/{id}` sends the same two headers once it has an answer.
 
-**Probe `status`**
+**`probe_status`**
 
 | Status | Meaning |
 |---|---|
 | `settled` | The swap went through; every field is set |
 | `reverted` | The swap reverted. `quoted_out`, `swap_gas_used` and `revert_reason` are set; `realized_in`, `realized_out` and `deviation_bps` are `null`. |
 | `quote_failed` | The quote reverted or returned 0, so no swap was attempted. `probe_tx_hash` and `block` are set if it happened on-chain. |
-| `not_run` | The request stopped (RPC failure, wallet out of funds) before this probe |
+| `not_run` | The request stopped (RPC failure, wallet out of funds) before the swap. Stored only: such a request returns an error instead of a result. |
 
 **`verdict`**
 
@@ -315,24 +312,23 @@ means the probe received less than quoted.
 `out_of_gas` (the swap used at least 90% of the 2,000,000 gas it was given; a heuristic, a revert after heavy gas
 use can be mislabelled), otherwise the revert data as hex.
 
-If at least one probe has a result the response is `200`, even if later probes are `not_run`. If none has a
-result, the response is the error (`503 upstream_unavailable` or `503 probe_wallet_unfunded`) and the whole
+If the probe has a result (`settled`, `reverted` or `quote_failed`) the response is `200`. Otherwise the response is the error (`503 upstream_unavailable` or `503 probe_wallet_unfunded`) and the whole
 reservation is refunded.
 
 #### `GET /v1/probes/{id}`
 
-Returns the same body as above, `202` while running, or the stored error. Only the user who created the request
+Returns the same flat body as above, `202` while running, or the stored error. Free. Requests stored before 0.4 with several probes read back as their first probe. Only the user who created the request
 can see it; anyone else gets `404`.
 
 #### `GET /v1/pools/{chain}/{pool_id}/probes?limit=50&cursor=...`
 
 The most recent probes of a pool by **any** user, newest first (`limit` up to 200). It never includes user ids
-and costs no credits. Probes that did not run are left out.
+and costs no credits. Probes that did not run are left out. Each entry is the flat probe (`probe_status`, not `status`) plus `zero_for_one`, `hook_code_hash` and `created_at`.
 
 ```json
 {
   "probes": [
-    { "probe_size": "1000000000000000", "status": "settled", "probe_tx_hash": "0x...", "block": 69612257,
+    { "probe_size": "1000000000000000", "probe_status": "settled", "probe_tx_hash": "0x...", "block": 69612257,
       "quoted_out": "...", "realized_in": "...", "realized_out": "...", "deviation_bps": 299, "verdict": "underpaid",
       "swap_gas_used": 92961, "revert_reason": null, "zero_for_one": true, "hook_code_hash": "0x...", "created_at": 1796464700 }
   ],
@@ -342,11 +338,11 @@ and costs no credits. Probes that did not run are left out.
 
 ### Credits
 
-- A new account gets `FREE_CREDITS` (20). A probe costs `PROBE_CREDITS` (5) **per probe size that is charged**.
-- A probe is charged when its swap was attempted, whether it settled or reverted (those cost the service gas).
-  `quote_failed` and `not_run` probes are not charged.
-- The full cost (`5 × number of sizes`) is reserved before anything runs, so two parallel requests cannot spend
-  the same credits. When the request completes, the uncharged part is refunded. Both appear in `/v1/me/ledger`.
+- A new account gets `FREE_CREDITS` (20). A probe request costs `PROBE_CREDITS` (5), once.
+- It is charged when the swap was attempted, whether it settled or reverted (those cost the service gas), so
+  `credits_charged` is 5 or 0. `quote_failed` is not charged.
+- The 5 credits are reserved before anything runs, so two parallel requests cannot spend
+  the same credits. When the request completes, an uncharged reservation is refunded. Both appear in `/v1/me/ledger`.
 - Auth, account, inspection, history and chain routes cost nothing.
 - There is no billing or top-up API in v1; credits are adjusted by hand (see Operating notes).
 
@@ -407,5 +403,5 @@ Local secrets (gitignored): `.dev.vars` holds `RPC_UNICHAIN_SEPOLIA`, `JWT_SIGNI
   from an alarm, so a run completes even if the client disconnects.
 - Adjusting credits by hand: in one transaction, insert an `adjustment` row into `ledger` (credits = the delta,
   `balance_after` = the new balance) and update `users.credits`.
-- Configuration (Worker vars): `FREE_CREDITS`, `PROBE_CREDITS`, `SUPPORTED_CHAINS`, `MAX_PROBE_SIZES`,
+- Configuration (Worker vars): `FREE_CREDITS`, `PROBE_CREDITS`, `SUPPORTED_CHAINS`,
   `DEVIATION_TOLERANCE_BPS`, `PROBE_GAS_LIMIT`, `PROBE_SYNC_TIMEOUT_S`, `IDEMPOTENCY_TTL_H`, `EMAIL_FROM`.

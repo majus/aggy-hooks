@@ -143,14 +143,14 @@
       <table>
         <thead><tr><td>route</td><td class="cost">cost</td><td>purpose</td></tr></thead>
         <tbody>
-          <tr><td class="route">POST /v1/probes</td><td class="cost">5</td><td class="what">Real swap per size, with verdict</td></tr>
+          <tr><td class="route">POST /v1/probes</td><td class="cost">5</td><td class="what">Real swap at one size, with verdict</td></tr>
           <tr><td class="route">GET /v1/probes/:id</td><td class="cost">0</td><td class="what">A stored probe request</td></tr>
           <tr><td class="route">GET /v1/pools/:chain/:id/probes</td><td class="cost">0</td><td class="what">Probe history for a pool</td></tr>
           <tr><td class="route">POST /v1/pools/inspect</td><td class="cost">0</td><td class="what">Pool state and hook flags</td></tr>
           <tr><td class="route">GET /v1/chains</td><td class="cost">0</td><td class="what">Enabled chains and probe tokens</td></tr>
         </tbody>
       </table>
-      <p class="dim">New accounts get 20 free credits. A probe costs 5 credits per size, reserved first; the unused part is refunded. Inspection, chains and account routes are free.</p>
+      <p class="dim">New accounts get 20 free credits. A probe request costs 5 credits, reserved first and refunded if no swap was attempted. Inspection, chains and account routes are free.</p>
     </section>
 
     <section aria-labelledby="start">
@@ -160,7 +160,7 @@
 
     <section aria-labelledby="response">
       <h2 id="response">Response, abridged</h2>
-<pre><span class="l">{</span><span class="l">  "status": "completed",</span><span class="l">  "chain": "unichain-sepolia",</span><span class="l">  "probes": [</span><span class="l">    {"probe_size": "1000000000000000",</span><span class="l">     "quoted_out": "...", "realized_out": "...",</span><span class="l">     "deviation_bps": 299, "verdict": "underpaid"},</span><span class="l">    <span class="dim">...</span></span><span class="l">  ],</span><span class="l">  "credits_charged": 5</span><span class="l">}</span></pre>
+<pre><span class="l">{</span><span class="l">  "state": "completed",</span><span class="l">  "chain": "unichain-sepolia",</span><span class="l">  "probe_size": "1000000000000000",</span><span class="l">  "probe_status": "settled",</span><span class="l">  "quoted_out": "...", "realized_out": "...",</span><span class="l">  "deviation_bps": 299, "verdict": "underpaid",</span><span class="l">  "credits_charged": 5</span><span class="l">}</span></pre>
       <p>The <code>verdict</code> is <code>as_quoted</code> within 50 bps, <code>underpaid</code> or <code>overpaid</code> beyond it, or <code>reverted</code>. V4Quoter runs the hook too, so a fee that applies to every caller is already in the quote. Only sender-aware or state-dependent behaviour shows up as deviation. Every route, parameter and error code is in <a href="/openapi.json">openapi.json</a>.</p>
     </section>
 

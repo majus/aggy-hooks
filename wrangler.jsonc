@@ -35,7 +35,6 @@
     "FREE_CREDITS": "20",
     "PROBE_CREDITS": "5",
     "SUPPORTED_CHAINS": "unichain-sepolia",
-    "MAX_PROBE_SIZES": "5",
     "DEVIATION_TOLERANCE_BPS": "50",
     "PROBE_GAS_LIMIT": "2000000",
     "PROBE_SYNC_TIMEOUT_S": "25",

@@ -18,7 +18,7 @@ export const openapi = {
   openapi: '3.1.0',
   info: {
     title: 'Aggy Hooks API',
-    version: '0.3.0',
+    version: '0.4.0',
     description:
       'Checks how a Uniswap v4 pool with a hook settles swaps. A tiny real swap is sent through the pool, in the same transaction ' +
       'as a V4Quoter quote, and the quoted output is compared with the realized output.\n\n' + SCOPE_NOTE,
@@ -78,13 +78,13 @@ export const openapi = {
     },
     '/v1/probes': {
       post: {
-        summary: 'Probe a pool: quote and swap for real in one transaction, per probe size',
-        description: 'Costs PROBE_CREDITS per probe whose swap was attempted (settled or reverted). Answers 202 if the run takes longer than PROBE_SYNC_TIMEOUT_S; poll GET /v1/probes/{id}.\n\n' + SCOPE_NOTE,
+        summary: 'Probe a pool at one size: quote and swap for real in one transaction',
+        description: 'One request probes exactly one size (probe_size). Costs PROBE_CREDITS (5) once if the swap was attempted (probe_status settled or reverted), otherwise 0; the price is fixed per request. X-Credits-Cost carries the charge. Answers 202 if the run takes longer than PROBE_SYNC_TIMEOUT_S; poll GET /v1/probes/{id}.\n\n' + SCOPE_NOTE,
         parameters: [{ name: 'Idempotency-Key', in: 'header', schema: { type: 'string', maxLength: 128 } }],
         requestBody: { required: true, content: json(ref('ProbeRequest')) },
         responses: {
           200: { description: 'Result (headers X-Credits-Cost, X-Credits-Remaining)', content: json(ref('ProbeResult')) },
-          202: { description: 'Still running', content: json({ type: 'object', properties: { probe_request_id: { type: 'string' }, status: { enum: ['running'] } } }) },
+          202: { description: 'Still running: ProbeResult with state running and null probe fields (header X-Credits-Cost = amount reserved)', content: json(ref('ProbeResult')) },
           400: err('invalid_request | unsupported_chain | no_hook | unsupported_input_currency | probe_too_large'),
           402: err('insufficient_credits'), 404: err('pool_not_found'), 409: err('idempotency_conflict'),
           503: err('probe_wallet_unfunded | upstream_unavailable'),
@@ -92,11 +92,11 @@ export const openapi = {
       },
     },
     '/v1/probes/{id}': {
-      get: { summary: 'A probe request (only its creator can see it)', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'Result', content: json(ref('ProbeResult')) }, 202: { description: 'Still running' }, 404: err('not_found') } },
+      get: { summary: 'A probe request (only its creator can see it). Costs no credits; headers X-Credits-Cost and X-Credits-Remaining once finished.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'Result', content: json(ref('ProbeResult')) }, 202: { description: 'Still running (same shape, state running)', content: json(ref('ProbeResult')) }, 404: err('not_found') } },
     },
     '/v1/pools/{chain}/{pool_id}/probes': {
       get: {
-        summary: 'Most recent probes of a pool by any user (no user ids), newest first',
+        summary: 'Most recent probes of a pool by any user (no user ids), newest first. Costs no credits.',
         parameters: [
           { name: 'chain', in: 'path', required: true, schema: { type: 'string' } },
           { name: 'pool_id', in: 'path', required: true, schema: { type: 'string' } },
@@ -124,32 +124,40 @@ export const openapi = {
         },
       },
       ProbeRequest: {
-        type: 'object', required: ['chain', 'pool', 'probe_sizes'],
+        type: 'object', required: ['chain', 'pool', 'probe_size'],
         properties: {
           chain: { type: 'string' }, pool: ref('PoolKey'), zero_for_one: { type: 'boolean', default: true },
-          probe_sizes: { type: 'array', minItems: 1, items: { type: 'string', description: 'exact input in the input currency\'s smallest unit' } },
+          probe_size: { type: 'string', pattern: '^[0-9]+$', description: 'Exact input in the input currency\'s smallest unit: a decimal integer string, above 0 and at most the currency\'s max_probe_amount. One size per request; the former probe_sizes array is rejected with 400 invalid_request.', example: '1000000000000000' },
           hook_data: { type: 'string', default: '0x' },
+        },
+        example: {
+          chain: 'unichain-sepolia',
+          pool: { hooks: '0x95896608Ef55792508665904f916Ccf77c5cc044', currency0: '0x201d8edcc2771ab0b09966d23ae973eebb541ef0', currency1: '0xc3e3820a727b746dbed2b34ac2cac138a9dc41d7', fee: 3000, tick_spacing: 60 },
+          zero_for_one: true, probe_size: '1000000000000000',
         },
       },
       ProbeResult: {
         type: 'object',
+        description: 'One flat probe. While state is running, every probe field and credits_charged are null.',
         properties: {
-          probe_request_id: { type: 'string' }, status: { enum: ['running', 'completed'] }, chain: { type: 'string' }, pool: { type: 'object' }, hook: { type: 'object' },
-          zero_for_one: { type: 'boolean' }, tolerance_bps: { type: 'integer' }, credits_charged: { type: ['integer', 'null'] },
-          probes: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                probe_size: { type: 'string' }, status: { enum: ['settled', 'reverted', 'quote_failed', 'not_run'] },
-                probe_tx_hash: { type: ['string', 'null'] }, block: { type: ['integer', 'null'] },
-                quoted_out: { type: ['string', 'null'] }, realized_in: { type: ['string', 'null'] }, realized_out: { type: ['string', 'null'] },
-                deviation_bps: { type: ['integer', 'null'], description: 'positive: received less than quoted' },
-                verdict: { enum: ['as_quoted', 'underpaid', 'overpaid', 'reverted', null] },
-                swap_gas_used: { type: ['integer', 'null'] }, revert_reason: { type: ['string', 'null'], description: 'input_exceeded | out_of_gas | revert data hex' },
-              },
-            },
-          },
+          probe_request_id: { type: 'string' }, state: { enum: ['running', 'completed'] }, chain: { type: 'string' }, pool: { type: 'object' }, hook: { type: 'object' },
+          zero_for_one: { type: 'boolean' }, tolerance_bps: { type: 'integer' },
+          credits_charged: { type: ['integer', 'null'], description: 'PROBE_CREDITS if the swap was attempted (settled or reverted), else 0; null while running' },
+          probe_size: { type: ['string', 'null'] },
+          probe_status: { enum: ['settled', 'reverted', 'quote_failed', 'not_run', null] },
+          probe_tx_hash: { type: ['string', 'null'] }, block: { type: ['integer', 'null'] },
+          quoted_out: { type: ['string', 'null'] }, realized_in: { type: ['string', 'null'] }, realized_out: { type: ['string', 'null'] },
+          deviation_bps: { type: ['integer', 'null'], description: 'positive: received less than quoted' },
+          verdict: { enum: ['as_quoted', 'underpaid', 'overpaid', 'reverted', null] },
+          swap_gas_used: { type: ['integer', 'null'] }, revert_reason: { type: ['string', 'null'], description: 'input_exceeded | out_of_gas | revert data hex' },
+        },
+        example: {
+          probe_request_id: 'pr_C5QWLCpo6NFMHW1T1BQTa8', state: 'completed', chain: 'unichain-sepolia',
+          pool: { pool_id: '0x...', currency0: '0x201d8edcc2771ab0b09966d23ae973eebb541ef0', currency1: '0xc3e3820a727b746dbed2b34ac2cac138a9dc41d7', fee: 3000, tick_spacing: 60, hooks: '0x95896608Ef55792508665904f916Ccf77c5cc044' },
+          hook: { code_hash: '0x...', implementation: null, can_change_output: true, can_affect_swap: true },
+          zero_for_one: true, probe_size: '1000000000000000', probe_status: 'settled', probe_tx_hash: '0x...', block: 69612257,
+          quoted_out: '996999105392504', realized_in: '1000000000000000', realized_out: '967089132230729', deviation_bps: 299,
+          verdict: 'underpaid', swap_gas_used: 92961, revert_reason: null, tolerance_bps: 50, credits_charged: 5,
         },
       },
     },

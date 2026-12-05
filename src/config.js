@@ -12,7 +12,6 @@ export function loadConfig(env) {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
-    maxProbeSizes: int(env.MAX_PROBE_SIZES, 5),
     toleranceBps: int(env.DEVIATION_TOLERANCE_BPS, 50),
     probeGasLimit: int(env.PROBE_GAS_LIMIT, 2_000_000),
     syncTimeoutS: int(env.PROBE_SYNC_TIMEOUT_S, 25),
