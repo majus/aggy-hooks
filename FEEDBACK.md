@@ -20,7 +20,7 @@
 - The docs don't warn that `quoteExactInputSingle` runs the hook, so its gas has no upper bound. When the quote and the
   swap share a transaction, the gas limit has to cover both ([`runner.js#L157-L163`](src/probes/runner.js#L157-L163)).
 - I wrote my own off-chain code to compute a `PoolId` and decode hook permissions
-  ([`inspect.js#L9-L39`](src/inspect.js#L9-L39)). A reference implementation in the docs would prevent subtle mistakes.
+  ([`inspect.js#L10-L40`](src/inspect.js#L10-L40)). A reference implementation in the docs would prevent subtle mistakes.
 - `BaseHook` and `HookMiner` have moved. Older examples and the `v4-security-foundations` skill's hook template import
   paths that no longer exist in v4-periphery `c6e4754d`, so I wrote my own hook base and salt miner
   ([`DeployFixtures.s.sol#L86-L103`](contracts/script/DeployFixtures.s.sol#L86-L103)). The docs should say where they
@@ -44,7 +44,9 @@ Uniswap plans a quote that flags hooks able to change output.
 
 The Uniswap API routes only through reviewed hooks, but that list isn't public. Publishing it as an API or a JSON file
 would let other integrators and agents use the same signal. There's also no way to find pools by hook address short of
-scanning `Initialize` events, so my API requires the full `PoolKey`.
+scanning `Initialize` events. My API first required the full `PoolKey` for that reason. It now has a hook directory
+(`GET /v1/hooks`), but it only knows pools that someone has inspected or probed, because I haven't built a chain-wide
+`Initialize` indexer. A first-party index of pools by hook address would make that unnecessary.
 
 ## Testnet liquidity
 
@@ -74,5 +76,5 @@ A documented way to tell an out-of-gas hook from a hook revert would have avoide
 ## Top three requests
 
 1. A quote that flags hooks able to change output.
-2. A public list of reviewed hooks and a way to find pools by hook address.
+2. A public list of reviewed hooks and a first-party way to find pools by hook address.
 3. Testnet support in the Trading API, plus seeded test pools with reference hooks.
