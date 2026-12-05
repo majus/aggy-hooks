@@ -355,8 +355,12 @@ There is no live fixture for `input_exceeded`. On exact input no real v4 hook ca
 - `otp_codes` (id, email, code_hash, expires_at, attempts, consumed_at, created_at), indexed on (email, created_at)
 - `refresh_tokens` (id, user_id, family_id, token_hash unique, expires_at, rotated_at, revoked_at, created_at)
 - `api_keys` (id, user_id unique, key_hash unique, prefix, created_at, last_used_at)
-- `probe_requests` (id, user_id, idempotency_key, request_hash, chain, pool_id, zero_for_one, hook_data, hook_code_hash, hook_implementation, status: running | completed, credits_reserved, credits_charged, created_at, completed_at), unique on (user_id, idempotency_key)
-- `probes` (id, probe_request_id, position, chain, pool_id, probe_size, status, probe_tx_hash, block, quoted_out, realized_in, realized_out, deviation_bps, verdict, swap_gas_used, revert_reason, error, created_at), indexed on (chain, pool_id, created_at)
+- `probe_requests` (id, user_id, idempotency_key, request_hash, chain, pool_id, pool_key, zero_for_one, hook_data, hook_code_hash, hook_implementation, can_change_output, can_affect_swap, status: running | completed, error_code nullable, credits_reserved, credits_charged, created_at, completed_at), unique on (user_id, idempotency_key)
+  - `pool_key` is the requested pool key as JSON. `can_change_output` and `can_affect_swap` are the §5.1 flags recorded at request time.
+  - `error_code` is set when the request produced no result (`upstream_unavailable` or `probe_wallet_unfunded`). The whole reservation is refunded, and `GET /v1/probes/{id}` returns that error instead of a result.
+- `probes` (id, probe_request_id, position, chain, pool_id, probe_size, status: pending | settled | reverted | quote_failed | not_run, probe_tx_hash, block, quoted_out, realized_in, realized_out, deviation_bps, verdict, swap_gas_used, revert_reason, error, created_at), unique on (probe_request_id, position), indexed on (chain, pool_id, id)
+  - Rows are created as `pending` when credits are reserved and updated as each probe finishes. The API reports a `pending` row as `not_run` in a request's `probes` list.
+  - The pool history in §5.7 pages by `id` (newest first), and `cursor` is the last `id` returned.
 
 ## 9. API Summary
 
