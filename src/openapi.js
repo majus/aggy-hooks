@@ -23,7 +23,7 @@ export const openapi = {
       'Checks how a Uniswap v4 pool with a hook settles swaps. A tiny real swap is sent through the pool, in the same transaction ' +
       'as a V4Quoter quote, and the quoted output is compared with the realized output.\n\n' + SCOPE_NOTE,
   },
-  servers: [{ url: 'https://api.aggy.site' }],
+  servers: [{ url: 'https://hooks.aggy.site' }],
   security: secured,
   paths: {
     '/v1/auth/otp': {

@@ -1,13 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "aggy-hooks",
+  "account_id": "a0e63da3570536b6a78b35ae030ec9e9",
+  "routes": [{ "pattern": "hooks.aggy.site", "custom_domain": true }],
+  "workers_dev": false,
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
   "d1_databases": [
-    { "binding": "DB", "database_name": "aggy-hooks", "database_id": "REPLACE_AFTER_d1_create", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "aggy-hooks", "database_id": "28bde7b7-0697-46b1-981c-d5496829654f", "migrations_dir": "migrations" }
   ],
 
   "durable_objects": {
