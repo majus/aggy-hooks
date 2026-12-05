@@ -12,6 +12,51 @@ Machine-readable description: `GET /openapi.json`.
 
 - Base URL: `https://hooks.aggy.site`
 - Chains: Unichain Sepolia (testnet, test tokens only). See [`GET /v1/chains`](#get-v1chains).
+- Developer feedback on building with Uniswap v4: [FEEDBACK.md](FEEDBACK.md). License: [MIT](LICENSE).
+
+## Uniswap v4 integration (where to look)
+
+All on Unichain Sepolia (chain 1301). Addresses: [`contracts/deployments/unichain-sepolia.json`](contracts/deployments/unichain-sepolia.json)
+and [`src/chains.js#L19-L25`](src/chains.js#L19-L25).
+
+| Contract | Address |
+|---|---|
+| `AggyProbe` (ours) | [`0xDE0Edc7cA6191E53E9C7C360dF917c2A7B7DC01f`](https://sepolia.uniscan.xyz/address/0xDE0Edc7cA6191E53E9C7C360dF917c2A7B7DC01f) |
+| v4 `PoolManager` | `0x00b036b58a818b1bc34d502d3fe730db729e62ac` |
+| v4 `V4Quoter` | `0x572b9cdbcd8c2b8f3fe849b9d250f35284455d7f` |
+| v4 `StateView` | `0xc199f1072a74d4e905aba1a84d9a45e2546b6222` |
+
+**On-chain: [`contracts/src/AggyProbe.sol`](contracts/src/AggyProbe.sol)** - quote and real swap in one transaction.
+
+- [`probe()` L64-L96](contracts/src/AggyProbe.sol#L64-L96): calls `IV4Quoter.quoteExactInputSingle` (L73-L81), then runs
+  the real swap in a gas-capped `try` self-call so a hook revert or out-of-gas is recorded, not fatal.
+- [`executeSwap()` L99-L103](contracts/src/AggyProbe.sol#L99-L103): `IPoolManager.unlock`.
+- [`unlockCallback()` L105-L135](contracts/src/AggyProbe.sol#L105-L135): `IPoolManager.swap` with exact input
+  (negative `amountSpecified`), reads the `BalanceDelta`, then `take`s the output.
+- [`_settle()` L137-L145](contracts/src/AggyProbe.sol#L137-L145): flash-accounting settlement (`sync` + transfer +
+  `settle`, or `settle{value}` for native ETH).
+
+**Test hooks: [`contracts/src/fixtures/FixtureHooks.sol`](contracts/src/fixtures/FixtureHooks.sol)** - real v4 hooks
+covering each verdict: honest, fixed/size-direction fee, sender-aware fee and rebate (`afterSwap` with
+`AFTER_SWAP_RETURNS_DELTA_FLAG`, [L129-L177](contracts/src/fixtures/FixtureHooks.sol#L129-L177)), reverting and
+gas-burning `beforeSwap` hooks.
+
+**Deployment: [`contracts/script/DeployFixtures.s.sol`](contracts/script/DeployFixtures.s.sol)** - mines CREATE2 salts
+so each hook address carries its permission bits ([L86-L103](contracts/script/DeployFixtures.s.sol#L86-L103)), then
+`PoolManager.initialize` and adds liquidity through `PoolModifyLiquidityTest` ([L105-L112](contracts/script/DeployFixtures.s.sol#L105-L112)).
+
+**Tests: [`contracts/test/AggyProbe.fork.t.sol`](contracts/test/AggyProbe.fork.t.sol)** - Foundry fork tests against
+the live Unichain Sepolia v4 deployment, one per verdict.
+
+**Off-chain (Cloudflare Worker, viem):**
+
+- [`src/inspect.js#L9-L39`](src/inspect.js#L9-L39): decodes hook permissions from the low 14 address bits and computes
+  the `PoolId` from the `PoolKey`; [L51](src/inspect.js#L51) reads `StateView.getSlot0`.
+- [`src/probes/runner.js#L135`](src/probes/runner.js#L135): pre-flight `V4Quoter` simulation;
+  [L157-L163](src/probes/runner.js#L157-L163) sends `AggyProbe.probe`; [L221-L240](src/probes/runner.js#L221-L240)
+  decodes the `Probed` / `SwapReverted` / `QuoteFailed` event.
+- [`src/probes/verdict.js`](src/probes/verdict.js): deviation of realized vs quoted output, per unit of input.
+- [`src/abi.js`](src/abi.js): the v4 ABIs used.
 
 ## What a verdict covers
 

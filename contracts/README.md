@@ -1,66 +1,14 @@
-## Foundry
+# Aggy Hooks contracts
 
-**Foundry is a blazing fast, portable and modular toolkit for Ethereum application development written in Rust.**
+Foundry project. See the root [README](../README.md#uniswap-v4-integration-where-to-look) for line-level pointers.
 
-Foundry consists of:
+- [`src/AggyProbe.sol`](src/AggyProbe.sol) - V4Quoter quote + real v4 swap in one transaction
+- [`src/fixtures/FixtureHooks.sol`](src/fixtures/FixtureHooks.sol) - test hooks, one per verdict
+- [`script/DeployFixtures.s.sol`](script/DeployFixtures.s.sol) - deploys AggyProbe, tokens, hooks (CREATE2-mined) and pools
+- [`test/AggyProbe.fork.t.sol`](test/AggyProbe.fork.t.sol) - fork tests against Unichain Sepolia
+- [`deployments/unichain-sepolia.json`](deployments/unichain-sepolia.json) - deployed addresses
 
-- **Forge**: Ethereum testing framework (like Truffle, Hardhat and DappTools).
-- **Cast**: Swiss army knife for interacting with EVM smart contracts, sending transactions and getting chain data.
-- **Anvil**: Local Ethereum node, akin to Ganache, Hardhat Network.
-- **Chisel**: Fast, utilitarian, and verbose solidity REPL.
-
-## Documentation
-
-https://book.getfoundry.sh/
-
-## Usage
-
-### Build
-
-```shell
-$ forge build
-```
-
-### Test
-
-```shell
-$ forge test
-```
-
-### Format
-
-```shell
-$ forge fmt
-```
-
-### Gas Snapshots
-
-```shell
-$ forge snapshot
-```
-
-### Anvil
-
-```shell
-$ anvil
-```
-
-### Deploy
-
-```shell
-$ forge script script/Counter.s.sol:CounterScript --rpc-url <your_rpc_url> --private-key <your_private_key>
-```
-
-### Cast
-
-```shell
-$ cast <subcommand>
-```
-
-### Help
-
-```shell
-$ forge --help
-$ anvil --help
-$ cast --help
+```sh
+git submodule update --init --recursive
+set -a && . ../.dev.vars && set +a && forge test   # needs RPC_UNICHAIN_SEPOLIA
 ```
