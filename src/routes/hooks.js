@@ -8,6 +8,8 @@ import { DYNAMIC_FEE_FLAG, hookPermissions, swapEffects } from '../inspect.js';
 export const hooks = new Hono();
 hooks.use('*', authenticate(), userRateLimit);
 
+/** Most pools GET /v1/hooks lists per hook; GET /v1/hooks/{chain}/{address} pages through the rest. */
+const LIST_POOLS_PER_HOOK = 10;
 const PROBE_STATUSES = `('settled', 'reverted', 'quote_failed')`;
 // Probes of every pool of hook `h`, newest first. Used as a subquery body.
 const HOOK_PROBES = `FROM probes p JOIN hook_pools hp ON hp.chain = p.chain AND hp.pool_id = p.pool_id
@@ -41,8 +43,8 @@ function hookView(r) {
   };
 }
 
-/** The pool key in the shape POST /v1/pools/inspect and POST /v1/probes take, plus the pool id. */
-function poolView(r, hookAddress) {
+/** The pool id and the pool key in the shape POST /v1/pools/inspect and POST /v1/probes take. */
+function poolKeyView(r, hookAddress) {
   return {
     pool_id: r.pool_id,
     hooks: hookAddress,
@@ -50,6 +52,12 @@ function poolView(r, hookAddress) {
     currency1: r.currency1,
     fee: r.fee,
     tick_spacing: r.tick_spacing,
+  };
+}
+
+function poolView(r, hookAddress) {
+  return {
+    ...poolKeyView(r, hookAddress),
     dynamic_fee: r.fee === DYNAMIC_FEE_FLAG,
     probe_count: r.probe_count,
     last_probe: r.last_probed_at === null ? null : { verdict: r.last_verdict, deviation_bps: r.last_deviation_bps, created_at: r.last_probed_at },
@@ -69,8 +77,17 @@ hooks.get('/', async (c) => {
     `${HOOK_SELECT} WHERE (? IS NULL OR h.chain = ?) AND (? IS NULL OR h.id < ?) ORDER BY h.id DESC LIMIT ?`,
   ).bind(chain?.slug ?? null, chain?.slug ?? null, useCursor ? cursor : null, useCursor ? cursor : null, limit + 1).all();
   const page = rows.results.slice(0, limit);
+  // The newest LIST_POOLS_PER_HOOK pools of each listed hook; pool_count says how many there are in all.
+  const ids = page.map((h) => h.id);
+  const poolRows = ids.length === 0 ? [] : (await c.env.DB.prepare(
+    `SELECT * FROM (
+       SELECT hp.hook_id, hp.pool_id, hp.currency0, hp.currency1, hp.fee, hp.tick_spacing,
+         ROW_NUMBER() OVER (PARTITION BY hp.hook_id ORDER BY hp.last_seen DESC, hp.pool_id) AS rn
+       FROM hook_pools hp WHERE hp.hook_id IN (${ids.map(() => '?').join(',')})
+     ) WHERE rn <= ? ORDER BY hook_id, rn`,
+  ).bind(...ids, LIST_POOLS_PER_HOOK).all()).results;
   return c.json({
-    hooks: page.map(hookView),
+    hooks: page.map((h) => ({ ...hookView(h), pools: poolRows.filter((p) => p.hook_id === h.id).map((p) => poolKeyView(p, h.address)) })),
     next_cursor: rows.results.length > limit ? String(page[page.length - 1].id) : null,
   });
 });

@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { ApiError, badRequest } from '../lib/errors.js';
 import { newId, nowSec, sha256Hex } from '../lib/crypto.js';
-import { parseAmount, parseHex, parsePoolKey, readJson, ZERO_ADDRESS } from '../lib/validate.js';
+import { parseAmount, parseHex, readJson, ZERO_ADDRESS } from '../lib/validate.js';
 import { loadConfig } from '../config.js';
 import { authenticate, userRateLimit } from '../middleware.js';
-import { requireChain } from './pools.js';
+import { requireChain, resolvePoolKey } from './pools.js';
 import { inspectPool } from '../inspect.js';
 import { publicClient, rpc } from '../chain-client.js';
 import { erc20Abi } from '../abi.js';
@@ -101,7 +101,7 @@ probes.post('/', async (c) => {
   if (idemKey !== null && !IDEMPOTENCY_KEY.test(idemKey)) throw badRequest('Idempotency-Key must be 1-128 printable ASCII characters');
   if (body.chain === undefined) throw badRequest('chain is required');
   const chain = requireChain(cfg, body.chain);
-  const poolKey = parsePoolKey(body.pool);
+  const poolKey = await resolvePoolKey(env, chain, body);
   if (body.zero_for_one !== undefined && typeof body.zero_for_one !== 'boolean') throw badRequest('zero_for_one must be a boolean');
   const zeroForOne = body.zero_for_one ?? true;
   const hookData = parseHex(body.hook_data, 'hook_data');
