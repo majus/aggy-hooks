@@ -299,4 +299,22 @@ describe('hook directory', () => {
     const h = list.hooks.find((x) => x.address === HOOK2);
     expect([h.pool_count, h.pools.length]).toEqual([12, 10]);
   });
+
+  it('lists a full 200-hook page with its pools (one binding, not one per hook)', async () => {
+    const s = await signUp();
+    const stmts = [];
+    for (let i = 0; i < 150; i++) {
+      const addr = getAddress('0x' + (0x900000 + i).toString(16).padStart(40, '0'));
+      stmts.push(
+        env.DB.prepare("INSERT OR IGNORE INTO hooks (chain, address, code_hash, implementation, first_seen, last_seen) VALUES ('unichain-sepolia', ?, '0xabc', NULL, 100, 200)").bind(addr),
+        env.DB.prepare("INSERT OR IGNORE INTO hook_pools (chain, pool_id, hook_id, currency0, currency1, fee, tick_spacing, first_seen, last_seen) VALUES ('unichain-sepolia', ?, (SELECT id FROM hooks WHERE chain = 'unichain-sepolia' AND address = ?), ?, ?, 3000, 60, 100, 200)").bind('0x' + 'f0'.repeat(14) + i.toString(16).padStart(8, '0'), addr, T0, T1),
+      );
+    }
+    await env.DB.batch(stmts);
+    const r = await api('/v1/hooks?chain=unichain-sepolia&limit=200', { token: s.access_token });
+    expect(r.status).toBe(200);
+    const list = await r.json();
+    expect(list.hooks.length).toBeGreaterThanOrEqual(150);
+    expect(list.hooks.every((h) => h.pools.length === Math.min(h.pool_count, 10))).toBe(true);
+  });
 });
