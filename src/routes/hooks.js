@@ -77,15 +77,16 @@ hooks.get('/', async (c) => {
     `${HOOK_SELECT} WHERE (? IS NULL OR h.chain = ?) AND (? IS NULL OR h.id < ?) ORDER BY h.id DESC LIMIT ?`,
   ).bind(chain?.slug ?? null, chain?.slug ?? null, useCursor ? cursor : null, useCursor ? cursor : null, limit + 1).all();
   const page = rows.results.slice(0, limit);
+  // One JSON-array binding, not one per hook: D1 allows 100 bound parameters and a page can hold 200 hooks.
   // The newest LIST_POOLS_PER_HOOK pools of each listed hook; pool_count says how many there are in all.
   const ids = page.map((h) => h.id);
   const poolRows = ids.length === 0 ? [] : (await c.env.DB.prepare(
     `SELECT * FROM (
        SELECT hp.hook_id, hp.pool_id, hp.currency0, hp.currency1, hp.fee, hp.tick_spacing,
          ROW_NUMBER() OVER (PARTITION BY hp.hook_id ORDER BY hp.last_seen DESC, hp.pool_id) AS rn
-       FROM hook_pools hp WHERE hp.hook_id IN (${ids.map(() => '?').join(',')})
+       FROM hook_pools hp WHERE hp.hook_id IN (SELECT value FROM json_each(?))
      ) WHERE rn <= ? ORDER BY hook_id, rn`,
-  ).bind(...ids, LIST_POOLS_PER_HOOK).all()).results;
+  ).bind(JSON.stringify(ids), LIST_POOLS_PER_HOOK).all()).results;
   return c.json({
     hooks: page.map((h) => ({ ...hookView(h), pools: poolRows.filter((p) => p.hook_id === h.id).map((p) => poolKeyView(p, h.address)) })),
     next_cursor: rows.results.length > limit ? String(page[page.length - 1].id) : null,
