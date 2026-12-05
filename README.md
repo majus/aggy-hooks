@@ -1,58 +1,48 @@
 # Aggy Hooks
 
-Aggy Hooks is an agentic API that checks how a Uniswap v4 pool with a hook actually settles swaps. It is built for AI agents and other programs: there is no web UI, only a JSON API.
+An agentic API that checks how a Uniswap v4 pool with a hook really settles swaps. A hook can tell a
+quote from a real swap, so Aggy Hooks sends a tiny real swap through the pool from its own funds, in the
+same transaction as a V4Quoter quote, and compares the two. Spec: [docs/Requirements.md](docs/Requirements.md).
+No web UI; the API is described at `GET /openapi.json`.
 
-A hook is a contract attached to a v4 pool that can run code during a swap and change the fee or the amount the swapper receives. A quote cannot show this, because some hooks behave differently when a swap really executes. Aggy Hooks makes a tiny real swap through the pool with its own funds and reports what was quoted versus what actually arrived.
+## Layout
 
-A caller sends a chain, a pool (identified by its hook or pool key) and one or more probe sizes. For each size the API returns the probe transaction, the quoted output, the realized output and the deviation between them.
+| Path | What |
+|---|---|
+| `src/` | Cloudflare Worker (Hono), `ProbeRunner` Durable Object, credits, auth |
+| `migrations/` | D1 schema |
+| `contracts/` | `AggyProbe`, fixture hooks, Foundry tests, testnet deploy script and deployed addresses |
+| `test/` | Unit tests (Miniflare). `test/e2e/` runs the real Worker against Unichain Sepolia |
+| `docs/` | Requirements |
 
-## Features
-
-- Hook settlement probe: a real micro-swap per probe size, with quoted versus realized output.
-- Multi-chain: every Uniswap v4 network can be enabled, mainnets and testnets. The initial deployment uses Unichain Sepolia with test tokens, so probes and scenario tests move no real funds.
-- Accounts: sign-up and sign-in by email one-time code.
-- Access: `Authorization: Bearer <token>`, using a session token or an API key.
-- Credits: each new account gets a small free credit allowance; each probe size has a fixed cost.
-
-## Stack
-
-JavaScript on Cloudflare Workers, with D1 for storage and Cloudflare Email Service for one-time codes. On-chain reads and probe swaps use `viem`.
-
-## Development
+## Develop
 
 ```sh
-npm install
-npm test                          # Vitest inside the Workers runtime (Miniflare)
-npm run db:migrate:local && npm run dev
+pnpm install
+pnpm test                 # unit tests, no network
+pnpm test:e2e             # live fixture suite on Unichain Sepolia; spends testnet gas
+pnpm test:contracts       # Foundry (needs RPC_UNICHAIN_SEPOLIA in the environment for fork tests)
+pnpm dev                  # wrangler dev; reads secrets from .dev.vars
 ```
 
-## API reference
+Local secrets (gitignored): `.dev.vars` holds `RPC_UNICHAIN_SEPOLIA`, `JWT_SIGNING_KEY`, `TOKEN_PEPPER`,
+`PROBE_WALLET_KEY`. `wallets.keys` holds the testnet deployer and probe wallet keys. `pnpm test:e2e` reads both.
 
-All requests and responses are JSON over HTTPS. A machine-readable OpenAPI 3.1 description is public at `/openapi.json`.
+## Deploy
 
-### Authentication
+1. `wrangler d1 create aggy-hooks`, then put the id in `wrangler.jsonc` (`d1_databases[0].database_id`).
+2. `wrangler d1 migrations apply aggy-hooks --remote`
+3. Secrets: `wrangler secret put` for `JWT_SIGNING_KEY` (32+ random bytes), `TOKEN_PEPPER` (32+ random bytes),
+   `PROBE_WALLET_KEY`, `RPC_UNICHAIN_SEPOLIA`.
+4. Onboard `aggy.site` in Cloudflare Email Service and verify the `no-reply@aggy.site` sender.
+5. `wrangler deploy`, then route a hostname to the Worker.
 
-```sh
-# 1. Ask for a code (6 digits, valid 10 minutes)
-curl -X POST https://hooks.aggy.site/v1/auth/otp -H 'content-type: application/json' \
-  -d '{"email":"you@example.com"}'
+Adjusting credits by hand (there is no admin API in v1): update `users.credits` and insert an `adjustment`
+row into `ledger` in the same transaction.
 
-# 2. Verify it. The first successful verification creates the account with free credits.
-curl -X POST https://hooks.aggy.site/v1/auth/verify -H 'content-type: application/json' \
-  -d '{"email":"you@example.com","code":"123456"}'
+## Operating notes
 
-# 3. Export an API key (session token required; shown once)
-curl -X POST https://hooks.aggy.site/v1/api-key -H "Authorization: Bearer $SESSION"
-```
-
-### Probe
-
-```sh
-curl -X POST https://hooks.aggy.site/v1/probes -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -d '{"chain":"unichain-sepolia","pool":{"hooks":"0x..."},"probe_sizes":["1000000000000000"]}'
-```
-
-## Specification
-
-See [docs/Requirements.md](docs/Requirements.md).
+- The probe contract must hold the input currency and the probe wallet must hold gas; otherwise probes return
+  `503 probe_wallet_unfunded`. Top up `AggyProbe` by minting test tokens to it (`MockToken.mint`).
+- One `ProbeRunner` Durable Object per chain owns the probe wallet nonce. Jobs are persisted and processed
+  from an alarm, so a run completes even if the client disconnects.

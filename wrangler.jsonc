@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aggy-hooks",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    { "binding": "DB", "database_name": "aggy-hooks", "database_id": "REPLACE_AFTER_d1_create", "migrations_dir": "migrations" }
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "PROBE_RUNNER", "class_name": "ProbeRunner" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProbeRunner"] }],
+
+  // Per-IP and per-user limits (the binding only supports 10 s or 60 s windows).
+  "ratelimits": [
+    { "name": "OTP_IP", "namespace_id": "7001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "VERIFY_IP", "namespace_id": "7002", "simple": { "limit": 10, "period": 60 } },
+    { "name": "USER_API", "namespace_id": "7003", "simple": { "limit": 60, "period": 60 } }
+  ],
+
+  "send_email": [{ "name": "EMAIL" }],
+
+  // Secrets (wrangler secret put): JWT_SIGNING_KEY, TOKEN_PEPPER, PROBE_WALLET_KEY, RPC_UNICHAIN_SEPOLIA
+  "vars": {
+    "FREE_CREDITS": "20",
+    "PROBE_CREDITS": "5",
+    "SUPPORTED_CHAINS": "unichain-sepolia",
+    "MAX_PROBE_SIZES": "5",
+    "DEVIATION_TOLERANCE_BPS": "50",
+    "PROBE_GAS_LIMIT": "2000000",
+    "PROBE_SYNC_TIMEOUT_S": "25",
+    "IDEMPOTENCY_TTL_H": "24",
+    "EMAIL_FROM": "no-reply@aggy.site"
+  }
+}
