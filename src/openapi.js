@@ -169,12 +169,12 @@ export const openapi = {
         },
       },
       ProbeRequest: {
-        type: 'object', required: ['chain', 'probe_size'],
+        type: 'object', required: ['chain'],
         description: 'Name the pool with exactly one of pool_id (a pool in the hook directory) and pool (the full key).',
         oneOf: [{ required: ['pool_id'] }, { required: ['pool'] }],
         properties: {
           chain: { type: 'string' }, pool_id: { type: 'string' }, pool: ref('PoolKey'), zero_for_one: { type: 'boolean', default: true },
-          probe_size: { type: 'string', pattern: '^[0-9]+$', description: 'Exact input in the input currency\'s smallest unit: a decimal integer string, above 0 and at most the currency\'s max_probe_amount. One size per request; the former probe_sizes array is rejected with 400 invalid_request.', example: '1000000000000000' },
+          probe_size: { type: 'string', pattern: '^[0-9]+$', description: 'Exact input in the input currency\'s smallest unit: a decimal integer string, above 0 and at most the currency\'s max_probe_amount. Optional: when omitted, the input currency\'s default_probe_amount is used (1000000000000000 for the Unichain Sepolia test tokens); the response returns the size used in probe_size. One size per request; the former probe_sizes array is rejected with 400 invalid_request.', example: '1000000000000000' },
           hook_data: { type: 'string', default: '0x' },
         },
         example: {

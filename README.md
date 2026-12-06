@@ -229,7 +229,7 @@ Public. Lists enabled chains and the currencies the probe contract holds.
 
 ```json
 { "chains": [ { "slug": "unichain-sepolia", "chain_id": 1301, "testnet": true,
-    "probe_tokens": [ { "address": "0x201D...", "symbol": "tUSD", "max_probe_amount": "1000000000000000000" } ] } ] }
+    "probe_tokens": [ { "address": "0x201D...", "symbol": "tUSD", "max_probe_amount": "1000000000000000000", "default_probe_amount": "1000000000000000" } ] } ] }
 ```
 
 ### Pool inspection (free)
@@ -289,7 +289,7 @@ Request:
 |---|---|---|
 | `chain` | yes | Chain slug |
 | `pool_id` or `pool` | exactly one | `pool_id` of a pool in the hook directory (`404 not_found` if unknown), or the full pool key (see above). `hooks` must not be the zero address. |
-| `probe_size` | yes | Exact input in the input currency's smallest unit, as a decimal integer string, above 0 and at most its `max_probe_amount`. The former `probe_sizes` array is rejected with `400 invalid_request`. |
+| `probe_size` | no | Exact input in the input currency's smallest unit, as a decimal integer string, above 0 and at most its `max_probe_amount`. When omitted, the currency's `default_probe_amount` is used (`1000000000000000` for the Unichain Sepolia test tokens); the response returns the size used in `probe_size`. The former `probe_sizes` array is rejected with `400 invalid_request`. |
 | `zero_for_one` | no | Default `true`. The input currency is `currency0` when `true`, else `currency1`. It must be in the chain's `probe_tokens`. |
 | `hook_data` | no | `0x`-prefixed bytes, passed unchanged to both the quote and the swap. Default `0x`. |
 

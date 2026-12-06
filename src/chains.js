@@ -24,8 +24,8 @@ export const CHAIN_MAP = {
       aggyProbe: addr('0xde0edc7ca6191e53e9c7c360df917c2a7b7dc01f'),
     },
     probeTokens: [
-      { address: addr('0x201d8edcc2771ab0b09966d23ae973eebb541ef0'), symbol: 'tUSD', maxProbeAmount: 10n ** 18n },
-      { address: addr('0xc3e3820a727b746dbed2b34ac2cac138a9dc41d7'), symbol: 'tETH', maxProbeAmount: 10n ** 18n },
+      { address: addr('0x201d8edcc2771ab0b09966d23ae973eebb541ef0'), symbol: 'tUSD', maxProbeAmount: 10n ** 18n, defaultProbeAmount: 1_000_000_000_000_000n },
+      { address: addr('0xc3e3820a727b746dbed2b34ac2cac138a9dc41d7'), symbol: 'tETH', maxProbeAmount: 10n ** 18n, defaultProbeAmount: 1_000_000_000_000_000n },
     ],
   },
 };
@@ -54,6 +54,7 @@ export function publicChain(chain) {
       address: t.address,
       symbol: t.symbol,
       max_probe_amount: t.maxProbeAmount.toString(),
+      default_probe_amount: t.defaultProbeAmount.toString(),
     })),
   };
 }

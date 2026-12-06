@@ -25,6 +25,7 @@ describe('public routes', () => {
     expect(j.chains[0]).toMatchObject({ slug: 'unichain-sepolia', chain_id: 1301, testnet: true });
     expect(j.chains[0].probe_tokens.map((t) => t.symbol)).toEqual(['tUSD', 'tETH']);
     expect(j.chains[0].probe_tokens[0].max_probe_amount).toBe('1000000000000000000');
+    expect(j.chains[0].probe_tokens.map((t) => t.default_probe_amount)).toEqual(['1000000000000000', '1000000000000000']);
   });
 
   it('GET /openapi.json documents every route and states the verdict scope', async () => {
@@ -32,7 +33,8 @@ describe('public routes', () => {
     expect(Object.keys(j.paths)).toEqual(expect.arrayContaining(['/v1/probes', '/v1/probes/{id}', '/v1/pools/inspect', '/v1/pools/{chain}/{pool_id}/probes', '/v1/chains', '/v1/hooks', '/v1/hooks/{chain}/{address}']));
     expect(JSON.stringify(j)).toContain('ONE swap');
     expect(j.info.version).toBe('0.5.0');
-    expect(j.components.schemas.ProbeRequest.required).toContain('probe_size');
+    expect(j.components.schemas.ProbeRequest.required).not.toContain('probe_size');
+    expect(j.components.schemas.ProbeRequest.properties.probe_size.description).toContain('default_probe_amount');
     expect(JSON.stringify(j)).not.toMatch(/per probe size|"probes":\{"type":"array"/);
   });
 
@@ -53,7 +55,6 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     const cases = [
       [{ chain: undefined }, 400, 'invalid_request'],
       [{ chain: 'mainnet' }, 400, 'unsupported_chain'],
-      [{ probe_size: undefined }, 400, 'invalid_request'],
       [{ probe_size: '0' }, 400, 'invalid_request'],
       [{ probe_size: '-5' }, 400, 'invalid_request'],
       [{ probe_size: '1.5' }, 400, 'invalid_request'],
@@ -76,6 +77,21 @@ describe('POST /v1/probes validation (no credits are spent)', () => {
     }
     const me = await (await api('/v1/me', { token: s.access_token })).json();
     expect(me.credits).toBe(20);
+  });
+
+  it('accepts an omitted probe_size: validation passes to the next check, nothing is spent', async () => {
+    const s = await signUp();
+    // Omitted size is no longer invalid_request; later input checks still apply.
+    const noHook = await post('/v1/probes', s.access_token, body({ probe_size: undefined, pool: pool({ hooks: '0x0000000000000000000000000000000000000000' }) }));
+    expect([noHook.status, noHook.json.error.code]).toEqual([400, 'no_hook']);
+    const badCcy = await post('/v1/probes', s.access_token, body({ probe_size: undefined, pool: pool({ currency0: '0x0000000000000000000000000000000000000001', currency1: T0 }) }));
+    expect([badCcy.status, badCcy.json.error.code]).toEqual([400, 'unsupported_input_currency']);
+    expect((await (await api('/v1/me', { token: s.access_token })).json()).credits).toBe(20);
+  });
+
+  it('uses the input currency default_probe_amount when probe_size is omitted', async () => {
+    const { CHAIN_MAP } = await import('../src/chains.js');
+    for (const t of CHAIN_MAP['unichain-sepolia'].probeTokens) expect(t.defaultProbeAmount).toBe(1000000000000000n);
   });
 
   it('rejects the removed probe_sizes array, naming probe_size, even next to probe_size', async () => {

@@ -106,13 +106,14 @@ probes.post('/', async (c) => {
   const zeroForOne = body.zero_for_one ?? true;
   const hookData = parseHex(body.hook_data, 'hook_data');
   if ('probe_sizes' in body) throw badRequest('probe_sizes is no longer accepted; send probe_size, one amount per request');
-  if (typeof body.probe_size !== 'string') throw badRequest('probe_size is required: the exact input as a decimal string');
+  if (body.probe_size !== undefined && typeof body.probe_size !== 'string') throw badRequest('probe_size must be a decimal string');
   if (poolKey.hooks === ZERO_ADDRESS) throw new ApiError(400, 'no_hook', 'This pool has no hook; there is nothing to probe');
 
   const inputCurrency = zeroForOne ? poolKey.currency0 : poolKey.currency1;
   const token = chain.probeTokens.find((t) => t.address === inputCurrency);
   if (!token) throw new ApiError(400, 'unsupported_input_currency', 'The probe contract does not hold this input currency');
-  const size = parseAmount(body.probe_size, 'probe_size', token.maxProbeAmount);
+  // Omitted probe_size: the currency's default small size. The size used is returned as probe_size either way.
+  const size = body.probe_size === undefined ? token.defaultProbeAmount : parseAmount(body.probe_size, 'probe_size', token.maxProbeAmount);
 
   // Idempotency: the hash covers everything that defines the request.
   const requestHash = await sha256Hex(JSON.stringify([chain.slug, poolKey, zeroForOne, size.toString(), hookData]));
